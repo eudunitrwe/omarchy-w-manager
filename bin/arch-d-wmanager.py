@@ -12,7 +12,8 @@ Default keys (Linux: bound in Hyprland; Windows: `arch-d-wmanager daemon`):
   Alt+Left/Right/Up/Down  move the window to the next zone in that direction
                           (Up with nothing above maximizes, Down with nothing
                           below restores the window)
-  Alt+F                   full screen on / off
+  Alt+F (Linux)           full screen on / off
+  Alt+Enter (Windows)
   Alt+Q                   close the window
   Alt+M                   minimize the window
   Alt+Shift+M             bring back the last minimized window
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 IS_WINDOWS = sys.platform == "win32"
 
 DEFAULT_CONFIG = {
@@ -41,7 +42,7 @@ DEFAULT_CONFIG = {
         "right": "alt+right",
         "up": "alt+up",
         "down": "alt+down",
-        "fullscreen": "alt+f",
+        "fullscreen": "alt+enter",  # Windows only; Linux binds Alt+F in Hyprland
         "close": "alt+q",
         "minimize": "alt+m",
         "unminimize": "alt+shift+m",
@@ -185,6 +186,10 @@ def load_config():
     raw = read_json(path, None)
     if not isinstance(raw, dict):
         raise SystemExit(f"arch-d-wmanager: {path} is not valid JSON")
+    # 1.1.0 wrote Alt+F as the Windows full screen key; it is Alt+Enter now.
+    if isinstance(raw.get("keys"), dict) and raw["keys"].get("fullscreen") == "alt+f":
+        raw["keys"]["fullscreen"] = "alt+enter"
+        write_json(path, raw)
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(raw)
     keys = dict(DEFAULT_CONFIG["keys"])
