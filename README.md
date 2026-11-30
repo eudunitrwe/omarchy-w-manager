@@ -10,6 +10,7 @@ Omarchy bar widget (this folder).
 | Alt + Shift + 1…9 | move the window to zone N |
 | Alt + L / Alt + Shift + L | next / previous layout |
 | Alt + A | arrange every window into the zones |
+| Alt + F | full screen on / off (press again to leave) |
 | Alt + Q | close the window |
 | Alt + M / Alt + Shift + M | minimize / bring back the last minimized window |
 
@@ -59,8 +60,9 @@ Without the installer: `python bin\arch-d-wmanager.py daemon` (Ctrl+C stops
 it), `... startup on|off`, `... stop`.
 
 The keys are in `layouts.json` under `"keys"` (Windows only; on Linux edit
-bindings.lua). Note that a global Alt + ← / → takes over Back / Forward in
-browsers and Explorer.
+bindings.lua). Note that a global Alt + ← / → takes over Back / Forward in browsers
+and Explorer, and Alt + F the File menu key in Windows apps; change them there if
+that gets in the way.
 
 ## Building the installer
 

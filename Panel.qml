@@ -454,6 +454,7 @@ Panel {
               ["Alt + Shift + 1…9", "key.zone"],
               ["Alt + L / Shift", "key.layout"],
               ["Alt + A", "key.arrange"],
+              ["Alt + F", "key.fullscreen"],
               ["Alt + Q", "key.close"],
               ["Alt + M / Shift", "key.minimize"]
             ]

@@ -16,6 +16,7 @@
   "key.zone": "Move to zone N",
   "key.layout": "Next / previous layout",
   "key.arrange": "Arrange every window into the zones",
+  "key.fullscreen": "Full screen on / off",
   "key.close": "Close window",
   "key.minimize": "Minimize / bring back"
 }

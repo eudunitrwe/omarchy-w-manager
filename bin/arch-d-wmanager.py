@@ -12,6 +12,7 @@ Default keys (Linux: bound in Hyprland; Windows: `arch-d-wmanager daemon`):
   Alt+Left/Right/Up/Down  move the window to the next zone in that direction
                           (Up with nothing above maximizes, Down with nothing
                           below restores the window)
+  Alt+F                   full screen on / off
   Alt+Q                   close the window
   Alt+M                   minimize the window
   Alt+Shift+M             bring back the last minimized window
@@ -29,7 +30,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 IS_WINDOWS = sys.platform == "win32"
 
 DEFAULT_CONFIG = {
@@ -40,6 +41,7 @@ DEFAULT_CONFIG = {
         "right": "alt+right",
         "up": "alt+up",
         "down": "alt+down",
+        "fullscreen": "alt+f",
         "close": "alt+q",
         "minimize": "alt+m",
         "unminimize": "alt+shift+m",
@@ -387,6 +389,14 @@ class Hyprland:
     def close(self, w):
         self._dispatch(f'hl.dsp.window.close({{ window = "address:{w["address"]}" }})')
 
+    def toggle_fullscreen(self, w, st):
+        win = f'address:{w["address"]}'
+        self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", mode = "fullscreen", action = "toggle" }})')
+        self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})')
+
+    def leave_fullscreen(self, w, st):
+        pass  # place() already unsets it
+
     def minimize(self, w, st):
         # Same hidden workspace and tag Omarchy's own minimize uses, so the dock
         # can bring the window back too.
@@ -458,6 +468,10 @@ class Win32:
         u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.GetShellWindow.restype = wintypes.HWND
+        u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.GetWindowLongW.restype = ctypes.c_long
+        u.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        u.SetWindowLongW.restype = ctypes.c_long
 
         class MONITORINFO(ctypes.Structure):
             _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
@@ -536,6 +550,45 @@ class Win32:
     def close(self, w):
         self.user32.PostMessageW(self._hwnd(w), 0x0010, 0, 0)  # WM_CLOSE
 
+    # Borderless full screen for any window: drop the title bar and frame and
+    # cover the whole monitor (taskbar included); the second press puts back
+    # the style, size and maximized state it had.
+    GWL_STYLE = -16
+    FRAME_STYLES = 0x00C00000 | 0x00040000  # WS_CAPTION | WS_THICKFRAME
+
+    def toggle_fullscreen(self, w, st):
+        if w["id"] in st.setdefault("fullscreen", {}):
+            self.leave_fullscreen(w, st)
+            return
+        u, hwnd = self.user32, self._hwnd(w)
+        outer = self.wt.RECT()
+        maximized = bool(u.IsZoomed(hwnd))
+        if maximized:
+            u.ShowWindow(hwnd, 9)  # SW_RESTORE, so the saved size is the normal one
+        u.GetWindowRect(hwnd, self.ct.byref(outer))
+        style = u.GetWindowLongW(hwnd, self.GWL_STYLE)
+        st["fullscreen"][w["id"]] = {"style": style & 0xFFFFFFFF, "maximized": maximized,
+                                     "rect": [outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top]}
+        mon = u.MonitorFromWindow(hwnd, 2)
+        mi = self.MONITORINFO()
+        mi.cbSize = self.ct.sizeof(mi)
+        u.GetMonitorInfoW(mon, self.ct.byref(mi))
+        r = mi.rcMonitor
+        u.SetWindowLongW(hwnd, self.GWL_STYLE, self.ct.c_long(style & ~self.FRAME_STYLES).value)
+        u.SetWindowPos(hwnd, self.wt.HWND(0), r.left, r.top, r.right - r.left, r.bottom - r.top,
+                       0x0020 | 0x0040)  # FRAMECHANGED | SHOWWINDOW, HWND_TOP
+
+    def leave_fullscreen(self, w, st):
+        saved = st.setdefault("fullscreen", {}).pop(w["id"], None)
+        if not saved:
+            return
+        u, hwnd = self.user32, self._hwnd(w)
+        u.SetWindowLongW(hwnd, self.GWL_STYLE, self.ct.c_long(saved["style"] & 0xFFFFFFFF).value)
+        x, y, width, height = saved["rect"]
+        u.SetWindowPos(hwnd, None, x, y, width, height, 0x0004 | 0x0020 | 0x0040)  # NOZORDER | FRAMECHANGED | SHOWWINDOW
+        if saved.get("maximized"):
+            u.ShowWindow(hwnd, 3)
+
     def minimize(self, w, st):
         self.user32.ShowWindow(self._hwnd(w), 6)  # SW_MINIMIZE
         st["minimized"] = ([e for e in st["minimized"] if e.get("id") != w["id"]] + [{"id": w["id"]}])[-50:]
@@ -605,13 +658,16 @@ def act_move(be, cfg, st, direction):
     if target is not None:
         snap_to(be, st, w, rects[target])
     elif direction == "up" and not maximized:
+        be.leave_fullscreen(w, st)
         st["saved"].setdefault(wid, be.remember(w))
         be.maximize(w, area, gap)
     elif direction == "down":
+        be.leave_fullscreen(w, st)
         be.restore(w, st["saved"].pop(wid, None))
 
 
 def snap_to(be, st, w, rect):
+    be.leave_fullscreen(w, st)
     st["saved"].setdefault(be.window_id(w), be.remember(w))
     be.place(w, rect)
 
@@ -735,7 +791,7 @@ def run_daemon():
     cfg = load_config()
     keys = cfg["keys"]
     actions = {}
-    names = ["left", "right", "up", "down", "close", "minimize", "unminimize",
+    names = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
              "next-layout", "prev-layout", "arrange"]
     bindings = [(name, keys.get(name)) for name in names if keys.get(name)]
     zone_mod = keys.get("zones")
@@ -810,6 +866,7 @@ USAGE = """usage: arch-d-wmanager <command>
   move left|right|up|down     move the active window to the next zone that way
   zone <n>                    move the active window to zone n
   arrange                     put every window of the workspace into the zones
+  fullscreen                  full screen on / off for the active window
   close | minimize | unminimize
   layout list [--json]        list layouts (* marks the active one)
   layout set <id>             choose the active layout
@@ -914,11 +971,16 @@ def run_action(argv):
         act_zone(be, cfg, st, int(args[0]) if args and args[0].isdigit() else 0)
     elif cmd == "arrange":
         act_arrange(be, cfg, st)
+    elif cmd == "fullscreen":
+        w = be.active()
+        if w:
+            be.toggle_fullscreen(w, st)
     elif cmd == "close":
         w = be.active()
         if w:
             be.close(w)
             st["saved"].pop(be.window_id(w), None)
+            st.setdefault("fullscreen", {}).pop(be.window_id(w), None)
     elif cmd == "minimize":
         w = be.active()
         if w:
