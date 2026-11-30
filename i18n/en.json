@@ -1,0 +1,21 @@
+{
+  "tooltip": "Window layout: %1",
+  "section.layouts": "Layouts",
+  "section.add": "New layout",
+  "section.keys": "Shortcuts",
+  "zones": { "one": "%1 zone", "other": "%1 zones" },
+  "action.arrange": "Arrange windows",
+  "action.edit": "Edit file",
+  "add.name": "Name",
+  "add.spec": "cols 60 40",
+  "add.button": "Add",
+  "add.help": "cols 60 40 · rows 50 50 · grid 3x2 · main 60 3 · main-right 65 2",
+  "error.missing": "The arch-d-wmanager command was not found in ~/.local/bin.",
+  "error.failed": "Arch_D W_manager failed: %1",
+  "key.move": "Move to the zone that way (Up maximizes, Down restores)",
+  "key.zone": "Move to zone N",
+  "key.layout": "Next / previous layout",
+  "key.arrange": "Arrange every window into the zones",
+  "key.close": "Close window",
+  "key.minimize": "Minimize / bring back"
+}

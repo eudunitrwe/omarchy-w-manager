@@ -1,0 +1,21 @@
+{
+  "tooltip": "Layout ferestre: %1",
+  "section.layouts": "Layout-uri",
+  "section.add": "Layout nou",
+  "section.keys": "Scurtături",
+  "zones": { "one": "%1 zonă", "few": "%1 zone", "other": "%1 de zone" },
+  "action.arrange": "Aranjează ferestrele",
+  "action.edit": "Editează fișierul",
+  "add.name": "Nume",
+  "add.spec": "cols 60 40",
+  "add.button": "Adaugă",
+  "add.help": "cols 60 40 · rows 50 50 · grid 3x2 · main 60 3 · main-right 65 2",
+  "error.missing": "Comanda arch-d-wmanager nu a fost găsită în ~/.local/bin.",
+  "error.failed": "Arch_D W_manager a eșuat: %1",
+  "key.move": "Mută în zona din direcția aceea (Sus maximizează, Jos restaurează)",
+  "key.zone": "Mută în zona N",
+  "key.layout": "Layout următor / anterior",
+  "key.arrange": "Aranjează toate ferestrele în zone",
+  "key.close": "Închide fereastra",
+  "key.minimize": "Minimizează / readu înapoi"
+}

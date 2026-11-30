@@ -1,0 +1,494 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Bar widget for Arch_D W_manager (CLI in bin/), the zone window manager helper.
+//
+// The keys live in Hyprland (~/.config/hypr/bindings.lua) and call the arch-d-wmanager
+// CLI; this widget only shows the active layout and is a quicker way to pick
+// one, arrange the windows, or add a layout. Everything goes through the CLI,
+// so the layouts file stays the same one the Windows version reads:
+//   ~/.config/arch-d-wmanager/layouts.json   layouts and keys
+//   ~/.local/state/arch-d-wmanager/state.json  active layout
+// Both are watched, so a change from the keyboard or an editor shows up here.
+Panel {
+  id: root
+  moduleName: "yuki.arch-d-wmanager"
+  ipcTarget: "yuki.arch-d-wmanager"
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  readonly property string home: Quickshell.env("HOME") || ""
+  readonly property string cli: home + "/.local/bin/arch-d-wmanager"
+  readonly property string configFile: home + "/.config/arch-d-wmanager/layouts.json"
+  readonly property string stateFile: home + "/.local/state/arch-d-wmanager/state.json"
+
+  property var layouts: []
+  property string activeId: ""
+  property string error: ""
+  property int cursorIndex: 0
+  property bool cursorActive: false
+
+  readonly property var activeLayout: {
+    for (var i = 0; i < layouts.length; i++) if (layouts[i].id === activeId) return layouts[i]
+    return layouts.length > 0 ? layouts[0] : null
+  }
+  readonly property var activeZones: activeLayout ? activeLayout.zones : [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]]
+
+  // Accept only what the panel draws: bounded lists of 4-number zones.
+  function cleanLayouts(list) {
+    var out = []
+    if (!Array.isArray(list)) return out
+    for (var i = 0; i < list.length && out.length < 64; i++) {
+      var l = list[i]
+      if (!l || typeof l.id !== "string" || !Array.isArray(l.zones)) continue
+      var zones = []
+      for (var j = 0; j < l.zones.length && zones.length < 32; j++) {
+        var z = l.zones[j]
+        if (Array.isArray(z) && z.length === 4 && z.every(function(v) { return typeof v === "number" && isFinite(v) && v >= 0 && v <= 1 }))
+          zones.push(z)
+      }
+      if (zones.length > 0) out.push({ id: l.id.slice(0, 40), name: String(l.name || l.id).slice(0, 60), zones: zones })
+    }
+    return out
+  }
+
+  function refresh() { if (!statusProc.running) statusProc.running = true; else refreshAgain.restart() }
+
+  function run(args) {
+    root.error = ""
+    actionProc.command = [root.cli].concat(args)
+    actionProc.running = true
+  }
+
+  function choose(index) {
+    if (index < 0 || index >= layouts.length) return
+    root.activeId = layouts[index].id
+    run(["layout", "set", layouts[index].id])
+  }
+
+  function moveCursor(dx, dy) {
+    if (layouts.length === 0) return
+    if (!root.cursorActive) {
+      root.cursorActive = true
+      root.cursorIndex = Math.max(0, layouts.findIndex(function(l) { return l.id === root.activeId }))
+      return
+    }
+    var step = dx !== 0 ? dx : dy * grid.columns
+    root.cursorIndex = Math.max(0, Math.min(layouts.length - 1, root.cursorIndex + step))
+  }
+
+  Process {
+    id: statusProc
+    command: [root.cli, "status"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var data = JSON.parse(String(text || "").slice(0, 200000))
+          root.layouts = root.cleanLayouts(data.layouts)
+          root.activeId = typeof data.active === "string" ? data.active : ""
+        } catch (e) {}
+      }
+    }
+    onExited: function(code) { if (code === 127) root.error = strings.t("error.missing") }
+  }
+
+  Process {
+    id: actionProc
+    stderr: StdioCollector { id: actionErr; waitForEnd: true }
+    onExited: function(code) {
+      if (code === 127) root.error = strings.t("error.missing")
+      else if (code !== 0) root.error = strings.t("error.failed").arg(String(actionErr.text || "").trim().slice(0, 300))
+      root.refresh()
+    }
+  }
+
+  Process { id: editorProc }
+
+  Timer { id: refreshAgain; interval: 150; onTriggered: root.refresh() }
+
+  FileView {
+    path: root.configFile
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.refresh()
+  }
+
+  FileView {
+    path: root.stateFile
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.refresh()
+  }
+
+  Component.onCompleted: refresh()
+
+  onOpenedChanged: {
+    if (!opened) return
+    root.cursorActive = false
+    root.error = ""
+    refresh()
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    tooltipText: strings.t("tooltip").arg(root.activeLayout ? root.activeLayout.name : "")
+    iconComponent: Component {
+      Item {
+        LayoutPreview {
+          width: Math.round(button.iconSize * 1.05)
+          height: Math.round(button.iconSize * 0.8)
+          x: (parent.width - width) / 2
+          y: (parent.height - height) / 2
+          zones: root.activeZones
+          color: root.barForeground
+          stroke: Math.max(1.2, Math.round(button.iconSize * 0.08 * 2) / 2)
+        }
+      }
+    }
+    onPressed: function(b) {
+      if (b === Qt.RightButton) root.run(["layout", "next"])
+      else if (b === Qt.MiddleButton) root.run(["arrange"])
+      else root.toggle()
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(380))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+
+    content: PanelKeyCatcher {
+      anchors.fill: parent
+      implicitHeight: column.implicitHeight
+      onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
+      onActivateRequested: if (root.cursorActive) root.choose(root.cursorIndex)
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+
+      Column {
+        id: column
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: Style.space(14)
+
+        // ---------- Hero ----------
+        Item {
+          width: parent.width
+          implicitHeight: Style.space(48)
+
+          LayoutPreview {
+            id: heroPreview
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(64)
+            height: Style.space(40)
+            zones: root.activeZones
+            color: root.bar.foreground
+            fill: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+            stroke: 1.5
+          }
+
+          Column {
+            anchors.left: heroPreview.right
+            anchors.leftMargin: Style.space(14)
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.activeLayout ? root.activeLayout.name : "Arch_D W_manager"
+              color: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.tn("zones", root.activeZones.length).arg(Commons.I18n.formatNumber(root.activeZones.length)).toUpperCase()
+              color: Qt.darker(root.bar.foreground, 1.4)
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              font.letterSpacing: 1.2
+              elide: Text.ElideRight
+            }
+          }
+        }
+
+        Text {
+          visible: root.error !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.error
+          wrapMode: Text.Wrap
+          color: Commons.Color.urgent
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        // ---------- Layouts ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(10)
+
+          PanelSectionHeader {
+            text: strings.t("section.layouts")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          Grid {
+            id: grid
+            width: parent.width
+            columns: 3
+            spacing: Style.space(8)
+            readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+
+            Repeater {
+              model: root.layouts
+              Item {
+                id: card
+                required property var modelData
+                required property int index
+                readonly property bool selected: modelData.id === root.activeId
+                readonly property bool hot: cardMouse.containsMouse || (root.cursorActive && root.cursorIndex === index)
+                width: grid.cellWidth
+                height: cardColumn.implicitHeight + Style.space(16)
+
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Style.space(8)
+                  color: card.selected
+                    ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                    : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, card.hot ? 0.08 : 0)
+                  border.width: Math.max(1, Style.normalBorderWidth)
+                  border.color: card.selected ? Commons.Color.accent
+                    : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, card.hot ? 0.5 : 0.18)
+                  Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+                }
+
+                Column {
+                  id: cardColumn
+                  anchors.centerIn: parent
+                  width: parent.width - Style.space(16)
+                  spacing: Style.space(6)
+
+                  LayoutPreview {
+                    width: parent.width
+                    height: Math.round(width * 0.56)
+                    zones: card.modelData.zones
+                    color: card.selected ? Commons.Color.accent : root.bar.foreground
+                    stroke: 1.2
+                  }
+
+                  Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: card.modelData.name
+                    horizontalAlignment: Text.AlignHCenter
+                    color: root.bar.foreground
+                    font.family: root.bar.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: card.selected
+                    elide: Text.ElideRight
+                  }
+                }
+
+                MouseArea {
+                  id: cardMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: { root.cursorActive = true; root.cursorIndex = card.index }
+                  onClicked: root.choose(card.index)
+                }
+              }
+            }
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+            readonly property real cellWidth: (width - spacing) / 2
+
+            Button {
+              width: parent.cellWidth
+              iconText: "󰕴"
+              text: strings.t("action.arrange")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              onClicked: { root.close(); root.run(["arrange"]) }
+            }
+
+            Button {
+              width: parent.cellWidth
+              iconText: "󰏫"
+              text: strings.t("action.edit")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              onClicked: {
+                editorProc.command = ["omarchy-launch-editor", root.configFile]
+                editorProc.startDetached()
+                root.close()
+              }
+            }
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
+
+        // ---------- New layout ----------
+        Column {
+          id: addSection
+          width: parent.width
+          spacing: Style.space(8)
+
+          function submit() {
+            var name = nameField.text.trim()
+            var spec = specField.text.trim()
+            if (name === "" || spec === "") return
+            root.run(["layout", "add", name, spec])
+            nameField.text = ""
+            specField.text = ""
+          }
+
+          PanelSectionHeader {
+            text: strings.t("section.add")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            TextField {
+              id: nameField
+              width: (parent.width - addButton.width - parent.spacing * 2) * 0.42
+              placeholderText: strings.t("add.name")
+              maximumLength: 60
+              foreground: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.body
+              onAccepted: specField.forceActiveFocus()
+              Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+            }
+
+            TextField {
+              id: specField
+              width: (parent.width - addButton.width - parent.spacing * 2) * 0.58
+              placeholderText: strings.t("add.spec")
+              maximumLength: 60
+              validator: RegularExpressionValidator { regularExpression: /[a-zA-Z0-9 x.\-]*/ }
+              foreground: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.body
+              onAccepted: addSection.submit()
+              Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+            }
+
+            Button {
+              id: addButton
+              text: strings.t("add.button")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              onClicked: addSection.submit()
+            }
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("add.help")
+            wrapMode: Text.Wrap
+            color: root.bar.foreground
+            opacity: 0.55
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
+
+        // ---------- Shortcuts ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(6)
+
+          PanelSectionHeader {
+            text: strings.t("section.keys")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          Repeater {
+            model: [
+              ["Alt + ← → ↑ ↓", "key.move"],
+              ["Alt + Shift + 1…9", "key.zone"],
+              ["Alt + L / Shift", "key.layout"],
+              ["Alt + A", "key.arrange"],
+              ["Alt + Q", "key.close"],
+              ["Alt + M / Shift", "key.minimize"]
+            ]
+            Item {
+              required property var modelData
+              width: parent.width
+              implicitHeight: Math.max(keyText.implicitHeight, descText.implicitHeight)
+
+              Text {
+                id: keyText
+                width: Style.space(120)
+                textFormat: Text.PlainText
+                text: modelData[0]
+                color: root.bar.foreground
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Text {
+                id: descText
+                anchors.left: keyText.right
+                anchors.right: parent.right
+                textFormat: Text.PlainText
+                text: strings.t(modelData[1])
+                wrapMode: Text.Wrap
+                color: root.bar.foreground
+                opacity: 0.7
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
