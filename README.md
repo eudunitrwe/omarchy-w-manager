@@ -1,8 +1,9 @@
 # Arch_D W_manager
 
-Zone layouts for windows, with the same Alt keys on Linux (Hyprland/Omarchy)
-and Windows. One Python file (`bin/arch-d-wmanager.py`), standard library only, plus an
-Omarchy bar widget (this folder).
+Zone layouts for windows, with the same Alt keys on Omarchy, on plain Arch
+with Hyprland (`hyprland.conf`) and on Windows. One Python file
+(`bin/arch-d-wmanager.py`, standard library only), plus an Omarchy bar widget
+(this folder).
 
 | Key | Action |
 |---|---|
@@ -37,6 +38,29 @@ gaps_out on Linux, 8 on Windows).
 - this folder is also the bar widget `yuki.arch-d-wmanager` (`~/.config/omarchy/plugins/yuki.arch-d-wmanager`): left click
   opens the panel, right click = next layout, middle click = arrange.
   Super + Alt + Z opens it from the keyboard.
+
+## Arch Linux (Hyprland with hyprland.conf)
+
+Needs `hyprland` and `python` (`libnotify` optional, for the layout
+notification). No bar widget here; the keys and the CLI do everything.
+
+```sh
+gh repo clone eudunitrwe/arch-d-wmanager && cd arch-d-wmanager
+linux/install.sh              # install or update (run again after git pull)
+linux/install.sh --uninstall  # remove; layouts.json stays
+```
+
+It installs `~/.local/bin/arch-d-wmanager`, puts the keys in
+`~/.config/hypr/arch-d-wmanager.conf` and adds
+`source = ~/.config/hypr/arch-d-wmanager.conf` to `hyprland.conf` (backup made
+first), then reloads Hyprland. It warns when `hyprland.conf` already binds one
+of the same keys. Change keys in `arch-d-wmanager.conf`; it is overwritten on
+update, so copy a line into `hyprland.conf` instead if you want to keep a change.
+
+The program finds out by itself whether Hyprland takes Lua dispatchers
+(Omarchy, `hyprland.lua`) or the classic ones (`hyprland.conf`); force one with
+`ARCH_D_WMANAGER_HYPR=lua` or `=classic`. Minimized windows wait on the hidden
+workspace `special:minimized`; Alt + Shift + M brings back the last one.
 
 ## Windows
 

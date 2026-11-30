@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 IS_WINDOWS = sys.platform == "win32"
 
 DEFAULT_CONFIG = {
@@ -316,14 +316,59 @@ def same_rect(a, b, tol=6) -> bool:
 
 
 class Hyprland:
+    """Hyprland through hyprctl.
+
+    Hyprland configured in Lua (Omarchy, hyprland.lua) only takes Lua
+    dispatchers (`hl.dsp...`); one configured with hyprland.conf takes the
+    classic ones (`movewindowpixel ...`). Which one is found once per run, by
+    sending a harmless bad Lua dispatcher and reading the error. Override with
+    ARCH_D_WMANAGER_HYPR=lua or =classic.
+    """
+
     name = "hyprland"
+
+    def __init__(self):
+        self._mode = os.environ.get("ARCH_D_WMANAGER_HYPR") or None
+
+    def mode(self) -> str:
+        if self._mode not in ("lua", "classic"):
+            out = subprocess.run(["hyprctl", "dispatch", "hl.dsp.arch_d_wmanager_probe"],
+                                 capture_output=True, text=True)
+            text = (out.stdout + out.stderr).lower()
+            self._mode = "lua" if ("hl.dispatch" in text or "lua" in text) else "classic"
+        return self._mode
 
     def _json(self, what):
         out = subprocess.run(["hyprctl", what, "-j"], capture_output=True, text=True, check=True).stdout
         return json.loads(out or "null")
 
-    def _dispatch(self, lua: str) -> None:
-        subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True)
+    def _dispatch(self, lua: str, classic: str) -> None:
+        """Send one dispatcher: `lua` on a Lua Hyprland, `classic` ("name args") otherwise."""
+        if self.mode() == "lua":
+            subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True)
+        else:
+            name, _, args = classic.partition(" ")
+            subprocess.run(["hyprctl", "dispatch", name, args] if args else ["hyprctl", "dispatch", name],
+                           capture_output=True, text=True)
+
+    # -- dispatchers, both spellings
+    def _focus_window(self, win):
+        self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})', f"focuswindow {win}")
+
+    def _float(self, win, on: bool):
+        action = "enable" if on else "disable"
+        self._dispatch(f'hl.dsp.window.float({{ window = "{win}", action = "{action}" }})',
+                       f"{'setfloating' if on else 'settiled'} {win}")
+
+    def _fullscreen_toggle(self, win):
+        # Classic `fullscreen` acts on the focused window only.
+        if self.mode() == "classic":
+            self._focus_window(win)
+        self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", mode = "fullscreen", action = "toggle" }})',
+                       "fullscreen 0")
+
+    def _tag(self, win, tag):
+        self._dispatch(f'hl.dsp.window.tag({{ tag = "{tag}", window = "{win}" }})', f"tagwindow {tag} {win}")
 
     def gap(self, cfg) -> int:
         if isinstance(cfg.get("gap"), (int, float)):
@@ -331,8 +376,11 @@ class Hyprland:
         try:
             out = subprocess.run(["hyprctl", "getoption", "general:gaps_out", "-j"],
                                  capture_output=True, text=True).stdout
-            return int(str(json.loads(out).get("css", "10")).split()[0])
-        except (ValueError, AttributeError, IndexError):
+            data = json.loads(out)
+            # Newer Hyprland reports "css" ("10 10 10 10"), older "custom" or "int".
+            value = data.get("css") or data.get("custom") or data.get("int") or 10
+            return int(str(value).split()[0])
+        except (ValueError, AttributeError, IndexError, TypeError):
             return 10
 
     def active(self):
@@ -366,16 +414,18 @@ class Hyprland:
     def place(self, w, rect):
         win = f'address:{w["address"]}'
         if w.get("fullscreen"):
-            self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", action = "unset" }})')
+            self._fullscreen_toggle(win)
         if not w.get("floating"):
-            self._dispatch(f'hl.dsp.window.float({{ window = "{win}", action = "enable" }})')
+            self._float(win, True)
         x, y, width, height = (int(v) for v in rect)
-        self._dispatch(f'hl.dsp.window.resize({{ window = "{win}", x = {width}, y = {height} }})')
-        self._dispatch(f'hl.dsp.window.move({{ window = "{win}", x = {x}, y = {y} }})')
+        self._dispatch(f'hl.dsp.window.resize({{ window = "{win}", x = {width}, y = {height} }})',
+                       f"resizewindowpixel exact {width} {height},{win}")
+        self._dispatch(f'hl.dsp.window.move({{ window = "{win}", x = {x}, y = {y} }})',
+                       f"movewindowpixel exact {x} {y},{win}")
         # With follow_mouse the window under the cursor would take focus once
         # this one moves away; keep focus on the window that was moved.
-        self._dispatch(f'hl.dsp.window.alter_zorder({{ window = "{win}", mode = "top" }})')
-        self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})')
+        self._dispatch(f'hl.dsp.window.alter_zorder({{ window = "{win}", mode = "top" }})', f"alterzorder top,{win}")
+        self._focus_window(win)
 
     def maximize(self, w, area, gap):
         self.place(w, (area[0] + gap, area[1] + gap, area[2] - 2 * gap, area[3] - 2 * gap))
@@ -388,30 +438,36 @@ class Hyprland:
         if saved and saved.get("floating"):
             self.place(w, saved["rect"])
         else:
-            self._dispatch(f'hl.dsp.window.float({{ window = "{win}", action = "disable" }})')
-            self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})')
+            self._float(win, False)
+            self._focus_window(win)
 
     def close(self, w):
-        self._dispatch(f'hl.dsp.window.close({{ window = "address:{w["address"]}" }})')
+        win = f'address:{w["address"]}'
+        self._dispatch(f'hl.dsp.window.close({{ window = "{win}" }})', f"closewindow {win}")
 
     def toggle_fullscreen(self, w, st):
         win = f'address:{w["address"]}'
-        self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", mode = "fullscreen", action = "toggle" }})')
-        self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})')
+        self._fullscreen_toggle(win)
+        self._focus_window(win)
 
-    def leave_fullscreen(self, w, st):
-        pass  # place() already unsets it
+    def leave_fullscreen(self, w, st) -> bool:
+        if not w.get("fullscreen"):
+            return False
+        self._fullscreen_toggle(f'address:{w["address"]}')
+        w["fullscreen"] = 0  # so place() does not toggle it back on
+        return True
 
     def minimize(self, w, st):
-        # Same hidden workspace and tag Omarchy's own minimize uses, so the dock
-        # can bring the window back too.
+        # Same hidden workspace and tag Omarchy's own minimize uses, so the
+        # Omarchy dock can bring the window back too.
         ws = w.get("workspace", {}).get("id")
         win = f'address:{w["address"]}'
         if isinstance(ws, int) and ws > 0:
-            self._dispatch(f'hl.dsp.window.tag({{ tag = "+omarchy-minimized-from-{ws}", window = "{win}" }})')
-        self._dispatch(f'hl.dsp.window.move({{ workspace = "special:minimized", follow = false, window = "{win}" }})')
+            self._tag(win, f"+omarchy-minimized-from-{ws}")
+        self._dispatch(f'hl.dsp.window.move({{ workspace = "special:minimized", follow = false, window = "{win}" }})',
+                       f"movetoworkspacesilent special:minimized,{win}")
         if isinstance(ws, int) and ws > 0:
-            self._dispatch(f'hl.dsp.focus({{ workspace = "{ws}" }})')
+            self._dispatch(f'hl.dsp.focus({{ workspace = "{ws}" }})', f"workspace {ws}")
         st["minimized"] = ([e for e in st["minimized"] if e.get("id") != w["address"]]
                            + [{"id": w["address"], "workspace": ws}])[-50:]
 
@@ -424,9 +480,10 @@ class Hyprland:
                 continue
             current = (self._json("activeworkspace") or {}).get("id", entry.get("workspace"))
             win = f'address:{c["address"]}'
-            self._dispatch(f'hl.dsp.window.tag({{ tag = "-omarchy-minimized-from-{entry.get("workspace")}", window = "{win}" }})')
-            self._dispatch(f'hl.dsp.window.move({{ workspace = "{current}", follow = true, window = "{win}" }})')
-            self._dispatch(f'hl.dsp.focus({{ window = "{win}" }})')
+            self._tag(win, f'-omarchy-minimized-from-{entry.get("workspace")}')
+            self._dispatch(f'hl.dsp.window.move({{ workspace = "{current}", follow = true, window = "{win}" }})',
+                           f"movetoworkspace {current},{win}")
+            self._focus_window(win)
             return True
         return False
 
@@ -436,8 +493,12 @@ class Hyprland:
                 if c.get("workspace", {}).get("id") == ws and c.get("mapped", True) and not c.get("hidden")]
 
     def notify(self, text: str):
-        subprocess.Popen(["notify-send", "-a", "Arch_D W_manager", "-t", "1200", "-h", "string:x-canonical-private-synchronous:arch-d-wmanager",
-                          "Arch_D W_manager", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.Popen(["notify-send", "-a", "Arch_D W_manager", "-t", "1200",
+                              "-h", "string:x-canonical-private-synchronous:arch-d-wmanager",
+                              "Arch_D W_manager", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass  # notify-send (libnotify) is optional
 
 
 # ---------------------------------------------------------------- Windows backend
@@ -583,16 +644,17 @@ class Win32:
         u.SetWindowPos(hwnd, self.wt.HWND(0), r.left, r.top, r.right - r.left, r.bottom - r.top,
                        0x0020 | 0x0040)  # FRAMECHANGED | SHOWWINDOW, HWND_TOP
 
-    def leave_fullscreen(self, w, st):
+    def leave_fullscreen(self, w, st) -> bool:
         saved = st.setdefault("fullscreen", {}).pop(w["id"], None)
         if not saved:
-            return
+            return False
         u, hwnd = self.user32, self._hwnd(w)
         u.SetWindowLongW(hwnd, self.GWL_STYLE, self.ct.c_long(saved["style"] & 0xFFFFFFFF).value)
         x, y, width, height = saved["rect"]
         u.SetWindowPos(hwnd, None, x, y, width, height, 0x0004 | 0x0020 | 0x0040)  # NOZORDER | FRAMECHANGED | SHOWWINDOW
         if saved.get("maximized"):
             u.ShowWindow(hwnd, 3)
+        return True
 
     def minimize(self, w, st):
         self.user32.ShowWindow(self._hwnd(w), 6)  # SW_MINIMIZE
@@ -650,6 +712,10 @@ def act_move(be, cfg, st, direction):
     w = be.active()
     if not w:
         return
+    # On a full screen window an arrow only leaves full screen, back to where
+    # the window was; the next press moves it.
+    if be.leave_fullscreen(w, st):
+        return
     area, gap = be.work_area(w), be.gap(cfg)
     rects = zone_rects(active_layout(cfg, st), area, gap)
     rect = be.rect(w)
@@ -663,11 +729,9 @@ def act_move(be, cfg, st, direction):
     if target is not None:
         snap_to(be, st, w, rects[target])
     elif direction == "up" and not maximized:
-        be.leave_fullscreen(w, st)
         st["saved"].setdefault(wid, be.remember(w))
         be.maximize(w, area, gap)
     elif direction == "down":
-        be.leave_fullscreen(w, st)
         be.restore(w, st["saved"].pop(wid, None))
 
 
