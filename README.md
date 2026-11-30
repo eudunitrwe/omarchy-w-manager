@@ -39,12 +39,30 @@ gaps_out on Linux, 8 on Windows).
 
 ## Windows
 
-1. Install Python 3 from python.org (tick "Add to PATH").
-2. Copy `bin/arch-d-wmanager.py` somewhere, e.g. `C:\Tools\arch-d-wmanager\arch-d-wmanager.py`.
-3. Try it: `python C:\Tools\arch-d-wmanager\arch-d-wmanager.py daemon` (Ctrl+C stops it).
-4. Start it with Windows: `python C:\Tools\arch-d-wmanager\arch-d-wmanager.py startup on`
-   (`startup off` undoes it).
+Download `ArchD-WManager-Setup-<version>.exe` from the repository's Releases
+and run it. It installs for your user only (no administrator rights):
+
+- finds Python 3, or offers to install it with winget;
+- installs to `%LOCALAPPDATA%\Programs\Arch_D W_manager`;
+- adds Start menu entries: Arch_D W_manager (start), Stop, Edit layouts,
+  Read me, Uninstall;
+- optionally starts with Windows (on by default);
+- shows up in Settings > Apps, where it can be uninstalled. Uninstalling keeps
+  your `layouts.json`.
+
+Silent install: `ArchD-WManager-Setup-<version>.exe /S`. Errors and keys that
+another program already uses are logged to
+`%LOCALAPPDATA%\arch-d-wmanager\daemon.log`. After changing `"keys"` in
+`layouts.json`, run Stop and then start it again; layout changes apply at once.
+
+Without the installer: `python bin\arch-d-wmanager.py daemon` (Ctrl+C stops
+it), `... startup on|off`, `... stop`.
 
 The keys are in `layouts.json` under `"keys"` (Windows only; on Linux edit
 bindings.lua). Note that a global Alt + ← / → takes over Back / Forward in
 browsers and Explorer.
+
+## Building the installer
+
+On Linux with NSIS (`pacman -S nsis`): `windows/build.sh` writes
+`dist/ArchD-WManager-Setup-<version>.exe`.

@@ -682,11 +682,55 @@ def parse_hotkey(text: str):
     return mods, vk
 
 
+def log(text: str) -> None:
+    """Print, and on Windows also append to daemon.log: pythonw has no console."""
+    print(text, file=sys.stderr)
+    if IS_WINDOWS:
+        try:
+            os.makedirs(state_dir(), exist_ok=True)
+            path = os.path.join(state_dir(), "daemon.log")
+            if os.path.exists(path) and os.path.getsize(path) > 256 * 1024:
+                os.replace(path, path + ".old")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+        except OSError:
+            pass
+
+
+def daemon_pid_path() -> str:
+    return os.path.join(state_dir(), "daemon.json")
+
+
+def stop_daemon() -> bool:
+    """Ask a running daemon to quit. True when one was running."""
+    if not IS_WINDOWS:
+        raise SystemExit("arch-d-wmanager: stop is for Windows")
+    import ctypes
+    info = read_json(daemon_pid_path(), {})
+    tid = info.get("thread") if isinstance(info, dict) else None
+    ok = bool(tid) and bool(ctypes.WinDLL("user32").PostThreadMessageW(int(tid), 0x0012, 0, 0))  # WM_QUIT
+    try:
+        os.remove(daemon_pid_path())
+    except OSError:
+        pass
+    return ok
+
+
 def run_daemon():
     if not IS_WINDOWS:
         raise SystemExit("arch-d-wmanager: the daemon is for Windows; on Linux, Hyprland binds the keys (see README)")
     import ctypes
     from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    # One daemon per user session; a second start just exits.
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    mutex = kernel32.CreateMutexW(None, False, "Local\\ArchD-WManager-daemon")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        log("Arch_D W_manager is already running")
+        return
 
     cfg = load_config()
     keys = cfg["keys"]
@@ -698,34 +742,46 @@ def run_daemon():
     if zone_mod:
         bindings += [(f"zone{n}", f"{zone_mod}+{n}") for n in range(1, 10)]
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    taken = []
     for hid, (name, combo) in enumerate(bindings, start=1):
         try:
             mods, vk = parse_hotkey(combo)
         except ValueError as e:
-            print(f"arch-d-wmanager: {e}", file=sys.stderr)
+            log(f"arch-d-wmanager: {e}")
             continue
         if not user32.RegisterHotKey(None, hid, mods | 0x4000, vk):  # MOD_NOREPEAT
-            print(f"arch-d-wmanager: {combo} is already taken by another program", file=sys.stderr)
+            log(f"arch-d-wmanager: {combo} is already taken by another program")
+            taken.append(combo)
             continue
         actions[hid] = name
 
-    print(f"Arch_D W_manager {VERSION}: {len(actions)} hotkeys active, Ctrl+C to stop")
+    write_json(daemon_pid_path(), {"pid": os.getpid(), "thread": kernel32.GetCurrentThreadId()})
+    log(f"Arch_D W_manager {VERSION}: {len(actions)} hotkeys active")
+    if taken and sys.stdout is None:  # started without a console: say it once on screen
+        user32.MessageBoxW(None, "These keys are used by another program and were skipped:\n\n"
+                           + "\n".join(taken), "Arch_D W_manager", 0x30)
+
     msg = wintypes.MSG()
-    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        if msg.message == 0x0312 and msg.wParam in actions:  # WM_HOTKEY
-            name = actions[msg.wParam]
-            try:
-                if name.startswith("zone"):
-                    run_action(["zone", name[4:]])
-                elif name in ("left", "right", "up", "down"):
-                    run_action(["move", name])
-                elif name in ("next-layout", "prev-layout"):
-                    run_action(["layout", name.split("-")[0]])
-                else:
-                    run_action([name])
-            except Exception as e:  # keep the daemon alive
-                print(f"arch-d-wmanager: {name}: {e}", file=sys.stderr)
+    try:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0312 and msg.wParam in actions:  # WM_HOTKEY
+                name = actions[msg.wParam]
+                try:
+                    if name.startswith("zone"):
+                        run_action(["zone", name[4:]])
+                    elif name in ("left", "right", "up", "down"):
+                        run_action(["move", name])
+                    elif name in ("next-layout", "prev-layout"):
+                        run_action(["layout", name.split("-")[0]])
+                    else:
+                        run_action([name])
+                except Exception as e:  # keep the daemon alive
+                    log(f"arch-d-wmanager: {name}: {e}")
+    finally:
+        for hid in actions:
+            user32.UnregisterHotKey(None, hid)
+        log("Arch_D W_manager stopped")
+        kernel32.CloseHandle(mutex)
 
 
 def install_startup(enable: bool):
@@ -763,6 +819,7 @@ USAGE = """usage: arch-d-wmanager <command>
   status --json               active layout and all layouts, for the bar widget
   config                      print the layouts file path
   daemon                      (Windows) listen for the hotkeys
+  stop                        (Windows) stop the running daemon
   startup on|off              (Windows) start the daemon at login
 
 specs: cols 60 40 | rows 50 50 | grid 3x2 | main 60 3 | main-right 65 2
@@ -787,6 +844,9 @@ def run_action(argv):
         return run_daemon()
     if cmd == "startup":
         return install_startup((args or ["on"])[0] != "off")
+    if cmd == "stop":
+        print("stopped" if stop_daemon() else "not running")
+        return
 
     if cmd == "status":
         active = active_layout(cfg, st)["id"]
