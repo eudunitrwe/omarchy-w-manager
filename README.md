@@ -34,6 +34,11 @@ Windows keep their order, so a swap made with Alt + arrows stays. Dialogs and
 windows that open floating are never moved, and neither are full screen windows
 or the apps you list as excluded.
 
+On Windows, where nothing is tiled, every normal resizable window on the
+monitor takes part: with one window open, the next one that opens takes the
+free zone and the first one moves into its own. Fixed-size and always-on-top
+windows stay where they are.
+
 Everything is in the settings (*Auto arrange*): on / off, the layout for each
 window count (add rows for 5, 6… windows; *Maximized* is one window over the
 whole screen), or *Active layout* to always use the layout picked with Alt + L,

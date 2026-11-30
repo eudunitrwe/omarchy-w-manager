@@ -42,7 +42,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -863,8 +863,24 @@ class Win32:
     def workspace_ref(self, key):
         return {"monitor": key} if key and key != "0" else None
 
+    def title(self, hwnd) -> str:
+        hwnd = getattr(hwnd, "value", hwnd)
+        buf = self.ct.create_unicode_buffer(256)
+        self.user32.GetWindowTextW(hwnd, buf, 256)
+        return buf.value
+
     def is_tiled(self, w) -> bool:
-        return False  # only windows W_Manager placed or saw open are arranged
+        """Windows has no tiling, so every normal resizable app window on the
+        monitor takes part (the one already open moves over when a second one
+        opens). Fixed-size and always-on-top windows (dialogs, picture in
+        picture) and W_Manager's own settings stay where they are."""
+        u, hwnd = self.user32, self._hwnd(w)
+        style = u.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF  # GWL_STYLE
+        if style & 0x00050000 != 0x00050000:  # WS_THICKFRAME | WS_MAXIMIZEBOX
+            return False
+        if u.GetWindowLongW(hwnd, -20) & 0x8:  # GWL_EXSTYLE, WS_EX_TOPMOST
+            return False
+        return not self.title(hwnd).startswith("W_Manager")
 
     def is_fullscreen(self, w, st) -> bool:
         return w["id"] in st.get("fullscreen", {})
@@ -1432,20 +1448,40 @@ def run_daemon():
     WINEVENTPROC = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
                                       wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
 
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    events["check"], events["check_refs"] = 0, {}
+    # Windows already open: coming back from another virtual desktop
+    # (uncloaked) does not make them new.
+    events["seen"] = set()
+    ENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows(ENUMPROC(lambda h, _: events["seen"].add(str(int(h))) or True), 0)
+    events["fresh"] = {}  # window id -> how many times it was not ready yet
+
+    def debounce(ms=300):
+        if events["timer"]:
+            user32.KillTimer(None, events["timer"])
+        events["timer"] = user32.SetTimer(None, 0, ms, None)
+
     def on_win_event(hook, event, hwnd, id_object, id_child, thread, when):
         if id_object != 0 or id_child != 0 or not hwnd:  # OBJID_WINDOW only
             return
         try:
             wid = str(int(hwnd))
-            if event == 0x8002:  # EVENT_OBJECT_SHOW
-                if not be.is_app_window(wintypes.HWND(int(hwnd))):
+            if event in (0x8002, 0x8018):  # EVENT_OBJECT_SHOW / EVENT_OBJECT_UNCLOAKED
+                if user32.GetAncestor(wintypes.HWND(int(hwnd)), 2) != int(hwnd):  # GA_ROOT: top level only
                     return
-                events["fresh"].add(wid)
-            else:  # EVENT_OBJECT_DESTROY / HIDE
+                if event == 0x8018 and wid in events["seen"]:
+                    return
+                # Whether it is an app window is checked later: many programs
+                # show the window before it has a title, and new style apps
+                # (Notepad, Terminal, Settings) are still cloaked when shown.
+                events["fresh"].setdefault(wid, 0)
+            elif event in (0x8001, 0x8003):  # EVENT_OBJECT_DESTROY / HIDE
                 events["gone"].add(wid)
-            if events["timer"]:
-                user32.KillTimer(None, events["timer"])
-            events["timer"] = user32.SetTimer(None, 0, 300, None)
+            else:
+                return
+            debounce()
         except Exception as e:
             log(f"w-manager: event: {e}")
 
@@ -1453,13 +1489,27 @@ def run_daemon():
         user32.KillTimer(None, events["timer"])
         events["timer"] = 0
         fresh, gone = events["fresh"], events["gone"]
-        events["fresh"], events["gone"] = set(), set()
+        events["fresh"], events["gone"] = {}, set()
         cfg = load_config()
         if not cfg["auto"]["enabled"]:
             return
         st = load_state()
         refs = {}
-        for wid in gone - fresh:
+        new, later = set(), {}
+        for wid, tries in fresh.items():
+            h = wintypes.HWND(int(wid))
+            if not user32.IsWindow(h):
+                continue
+            if be.is_app_window(h):
+                events["seen"].add(wid)
+                if not be.title(h).startswith("W_Manager"):
+                    new.add(wid)
+            elif tries < 6 and user32.IsWindowVisible(h):
+                later[wid] = tries + 1  # no title yet or still cloaked: look again
+        if later:
+            events["fresh"].update(later)
+            debounce()
+        for wid in gone - set(fresh):
             if user32.IsWindow(wintypes.HWND(int(wid))) and user32.IsWindowVisible(wintypes.HWND(int(wid))):
                 continue  # hidden and shown again
             key = auto_forget(st, wid)
@@ -1468,7 +1518,6 @@ def run_daemon():
                 st.setdefault("fullscreen", {}).pop(wid, None)
             if key and cfg["auto"]["on_close"]:
                 refs.setdefault(key, be.workspace_ref(key))
-        new = {wid for wid in fresh if be.is_app_window(wintypes.HWND(int(wid)))}
         for wid in new:
             ref = {"id": wid}
             refs[be.workspace_key(ref)] = ref
@@ -1476,18 +1525,46 @@ def run_daemon():
             if ref:
                 auto_arrange(be, cfg, st, ref, fresh=new)
         save_state(st)
+        if new:
+            # Many programs (browsers, Explorer, Office) put their window back
+            # where it was last time just after showing it: check again.
+            events["check_refs"].update({k: r for k, r in refs.items() if r})
+            if events["check"]:
+                user32.KillTimer(None, events["check"])
+            events["check"] = user32.SetTimer(None, 0, 900, None)
+
+    def auto_recheck():
+        user32.KillTimer(None, events["check"])
+        events["check"] = 0
+        refs, events["check_refs"] = events["check_refs"], {}
+        cfg = load_config()
+        if not cfg["auto"]["enabled"]:
+            return
+        st = load_state()
+        for ref in refs.values():
+            if "id" in ref and not user32.IsWindow(wintypes.HWND(int(ref["id"]))):
+                ref = be.workspace_ref(be.workspace_key(ref))
+                if not ref:
+                    continue
+            auto_arrange(be, cfg, st, ref)
+        save_state(st)
 
     event_proc = WINEVENTPROC(on_win_event)  # kept alive while the loop runs
-    hook = user32.SetWinEventHook(0x8001, 0x8003, None, event_proc, 0, 0, 0x0002)  # OUTOFCONTEXT | SKIPOWNPROCESS
+    flags = 0x0002  # WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+    hook = user32.SetWinEventHook(0x8001, 0x8003, None, event_proc, 0, 0, flags)  # destroy, show, hide
+    hook_uncloak = user32.SetWinEventHook(0x8018, 0x8018, None, event_proc, 0, 0, flags)
     if not hook:
         log("w-manager: auto arrange: SetWinEventHook failed")
 
     msg = wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0113 and not msg.hWnd and msg.wParam == events["timer"]:  # WM_TIMER
+            if msg.message == 0x0113 and not msg.hWnd and msg.wParam in (events["timer"], events["check"]):  # WM_TIMER
                 try:
-                    auto_flush()
+                    if msg.wParam == events["timer"]:
+                        auto_flush()
+                    else:
+                        auto_recheck()
                 except Exception as e:  # keep the daemon alive
                     log(f"w-manager: auto arrange: {e}")
                 continue
@@ -1511,8 +1588,9 @@ def run_daemon():
                 except Exception as e:  # keep the daemon alive
                     log(f"w-manager: {name}: {e}")
     finally:
-        if hook:
-            user32.UnhookWinEvent(wintypes.HANDLE(hook))
+        for h in (hook, hook_uncloak):
+            if h:
+                user32.UnhookWinEvent(wintypes.HANDLE(h))
         if tray:
             tray.remove()
         for hid in actions:
