@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "yuki.w-manager",
   "name": "W_Manager",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "author": "yuki",
   "license": "MIT",
-  "description": "Zone window layouts with Alt keys, settings and updates from GitHub; the same tool runs on plain Arch and Windows.",
+  "description": "Zone window layouts with Alt keys, auto arrange of new windows, settings and updates from GitHub; the same tool runs on plain Arch and Windows.",
   "kinds": [
     "bar-widget"
   ],

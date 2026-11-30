@@ -31,5 +31,28 @@
   "update.done": "Updated. The changes load by themselves.",
   "update.error": "Could not check for updates.",
   "update.check": "Check for updates",
-  "update.install": "Update now"
+  "update.install": "Update now",
+  "section.auto": "Auto arrange",
+  "auto.enabled": "Arrange windows as they open",
+  "auto.enabled.help": "A new window goes into the next zone, starting from the left of the screen.",
+  "auto.mode.count": "By window count",
+  "auto.mode.active": "Active layout",
+  "auto.mode.count.help": "Pick the layout for each number of windows; the last row is used for more windows.",
+  "auto.mode.active.help": "Always the layout chosen above (Alt + L); windows past the last zone start again at zone 1.",
+  "auto.windows": {
+    "one": "%1 window",
+    "other": "%1 windows"
+  },
+  "auto.windows.more": {
+    "one": "%1+ windows",
+    "other": "%1+ windows"
+  },
+  "auto.full": "Maximized",
+  "auto.step.add": "Add a row",
+  "auto.step.remove": "Remove last row",
+  "auto.onclose": "Rearrange when a window closes",
+  "auto.onclose.help": "The other windows fill the gap it leaves.",
+  "auto.exclude": "Apps to leave alone (class, comma separated)",
+  "auto.exclude.help": "Press Enter to save. Dialogs and windows that open floating are never moved.",
+  "key.monitor": "Move to the monitor on that side (same zone)"
 }

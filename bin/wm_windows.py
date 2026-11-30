@@ -209,7 +209,7 @@ class Tray:
 # ---------------------------------------------------------------- settings window
 
 def run_settings(page: str = "") -> None:
-    if len(sys.argv) > 2 and sys.argv[2] in ("updates", "layouts", "general", "keys"):
+    if len(sys.argv) > 2 and sys.argv[2] in ("updates", "layouts", "auto", "general", "keys"):
         page = sys.argv[2]
     # One settings window: a second start brings the first to the front.
     kernel32.CreateMutexW.restype = wintypes.HANDLE
@@ -233,7 +233,8 @@ class SettingsWindow:
         ("left", "Zone to the left"), ("right", "Zone to the right"), ("up", "Zone above / maximize"),
         ("down", "Zone below / restore"), ("fullscreen", "Full screen on / off"), ("close", "Close window"),
         ("minimize", "Minimize"), ("unminimize", "Bring back minimized"), ("next-layout", "Next layout"),
-        ("prev-layout", "Previous layout"), ("arrange", "Arrange windows"), ("zones", "Zone N (modifiers + 1..9)"),
+        ("prev-layout", "Previous layout"), ("arrange", "Arrange windows"),
+        ("monitor-left", "Monitor to the left"), ("monitor-right", "Monitor to the right"), ("zones", "Zone N (modifiers + 1..9)"),
     ]
 
     def __init__(self, page: str):
@@ -257,6 +258,7 @@ class SettingsWindow:
         self.nb.pack(fill="both", expand=True, padx=10, pady=10)
         self.pages = {}
         for name, title, build in (("layouts", "Layouts", self._layouts_page),
+                                   ("auto", "Auto arrange", self._auto_page),
                                    ("general", "General", self._general_page),
                                    ("keys", "Keys", self._keys_page),
                                    ("updates", "Updates", self._updates_page)):
@@ -366,6 +368,94 @@ class SettingsWindow:
             core.run_action(args)
         except SystemExit as e:
             self.lay_error.config(text=str(e.code or ""))
+
+    # -- auto arrange
+    def _auto_page(self, f):
+        self.auto_frame = f
+        self._fill_auto()
+
+    def _auto_cli(self, args):
+        try:
+            core.run_action(["auto", *args])
+        except SystemExit as e:
+            self.auto_error.config(text=str(e.code or ""))
+            return
+        self.root.after(10, self._fill_auto)
+
+    def _fill_auto(self):
+        tk, ttk, f = self.tk, self.ttk, self.auto_frame
+        for child in f.winfo_children():
+            child.destroy()
+        cfg = core.load_config()
+        auto = cfg["auto"]
+        self.auto_on = tk.BooleanVar(value=auto["enabled"])
+        ttk.Checkbutton(f, text="Arrange windows as they open (from the left of the screen)",
+                        variable=self.auto_on,
+                        command=lambda: self._auto_cli(["on" if self.auto_on.get() else "off"])).pack(anchor="w")
+        self.auto_error = ttk.Label(f, text="", foreground="#c0392b")
+        if not auto["enabled"]:
+            self.auto_error.pack(anchor="w", pady=(10, 0))
+            return
+        self.auto_mode = tk.StringVar(value=auto["mode"])
+        row = ttk.Frame(f)
+        row.pack(anchor="w", pady=(12, 6))
+        ttk.Radiobutton(row, text="By window count", value="count", variable=self.auto_mode,
+                        command=lambda: self._auto_cli(["mode", "count"])).pack(side="left")
+        ttk.Radiobutton(row, text="Always the active layout", value="active", variable=self.auto_mode,
+                        command=lambda: self._auto_cli(["mode", "active"])).pack(side="left", padx=12)
+        if auto["mode"] == "count":
+            options = [(l["id"], l["name"]) for l in cfg["layouts"]] + [("full", "Maximized")]
+            ids, names = [x for x, _ in options], [n for _, n in options]
+            steps = list(auto["steps"])
+            grid = ttk.Frame(f)
+            grid.pack(anchor="w")
+            for i, lid in enumerate(steps):
+                n = i + 1
+                text = f"{n}+ windows" if i == len(steps) - 1 else f"{n} window" + ("s" if n > 1 else "")
+                ttk.Label(grid, text=text).grid(row=i, column=0, sticky="w", pady=2)
+                box = ttk.Combobox(grid, values=names, state="readonly", width=24)
+                box.current(ids.index(lid) if lid in ids else 0)
+
+                def changed(event, i=i, box=box):
+                    new = list(steps)
+                    new[i] = ids[box.current()]
+                    if new != steps:
+                        self._auto_cli(["steps", *new])
+
+                box.bind("<<ComboboxSelected>>", changed)
+                box.grid(row=i, column=1, sticky="w", padx=8, pady=2)
+            row = ttk.Frame(f)
+            row.pack(anchor="w", pady=(6, 0))
+            add = ttk.Button(row, text="Add a row", command=lambda: self._auto_cli(["steps", *steps, steps[-1]]))
+            add.pack(side="left")
+            rem = ttk.Button(row, text="Remove last row", command=lambda: self._auto_cli(["steps", *steps[:-1]]))
+            rem.pack(side="left", padx=6)
+            if len(steps) >= core.MAX_STEPS:
+                add.state(["disabled"])
+            if len(steps) <= 1:
+                rem.state(["disabled"])
+            ttk.Label(f, text="The last row is used for more windows. Maximized = one window over the whole screen.",
+                      foreground="#777").pack(anchor="w", pady=(6, 0))
+        else:
+            ttk.Label(f, text="Windows past the last zone start again at zone 1.",
+                      foreground="#777").pack(anchor="w")
+        self.auto_close = tk.BooleanVar(value=auto["on_close"])
+        ttk.Checkbutton(f, text="Rearrange when a window closes", variable=self.auto_close,
+                        command=lambda: self._auto_cli(["on-close", "on" if self.auto_close.get() else "off"])
+                        ).pack(anchor="w", pady=(12, 0))
+        ttk.Label(f, text="Programs to leave alone (e.g. steam.exe, comma separated)").pack(anchor="w", pady=(12, 0))
+        row = ttk.Frame(f)
+        row.pack(anchor="w", fill="x")
+        entry = ttk.Entry(row, width=40)
+        entry.insert(0, ", ".join(auto["exclude"]))
+        entry.pack(side="left")
+
+        def save_exclude(*_):
+            self._auto_cli(["exclude", *[x.strip() for x in entry.get().split(",") if x.strip()]])
+
+        entry.bind("<Return>", save_exclude)
+        ttk.Button(row, text="Save", command=save_exclude).pack(side="left", padx=6)
+        self.auto_error.pack(anchor="w", pady=(10, 0))
 
     # -- general
     def _general_page(self, f):

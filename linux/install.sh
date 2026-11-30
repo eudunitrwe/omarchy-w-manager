@@ -4,7 +4,7 @@
 #
 #   ~/.local/share/w-manager/                 the program (bin/*.py)
 #   ~/.local/bin/w-manager                    command, links to the program
-#   ~/.config/hypr/w-manager.conf             the keys + tray autostart, sourced from hyprland.conf
+#   ~/.config/hypr/w-manager.conf             the keys + tray and auto arrange autostart, sourced from hyprland.conf
 #   ~/.local/share/applications/w-manager.desktop   "W_Manager settings" in the app launcher
 #   ~/.config/w-manager/layouts.json          the layouts (kept on uninstall)
 #
@@ -56,7 +56,7 @@ reload_hyprland() {
 stop_tray() {
   [[ -n ${W_MANAGER_NO_RELOAD:-} ]] && return 0
   local pid
-  for pid in $(pgrep -u "$(id -u)" -f "(w_manager\.py|/w-manager) tray( |$)" || true); do
+  for pid in $(pgrep -u "$(id -u)" -f "(w_manager\.py|/w-manager) (tray|watch)( |$)" || true); do
     [[ $pid != "$$" ]] && kill "$pid" 2>/dev/null || true
   done
 }
@@ -165,7 +165,12 @@ say "Layouts: $layouts"
 
 reload_hyprland
 
-# exec-once only runs when Hyprland starts, so start the tray icon now.
+# exec-once only runs when Hyprland starts, so start the tray icon and the
+# auto arrange listener now.
+if hyprland_running; then
+  setsid -f "$bin" watch >/dev/null 2>&1 < /dev/null || true
+  say "Auto arrange started (new windows fill the zones from the left; switch it off in the settings)."
+fi
 if ((gui)) && hyprland_running; then
   setsid -f "$bin" tray --autostart >/dev/null 2>&1 < /dev/null || true
   say "Tray icon started."

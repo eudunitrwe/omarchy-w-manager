@@ -8,11 +8,51 @@ with Hyprland (`hyprland.conf`) and on Windows. A tray icon opens the settings
 |---|---|
 | Alt + ← → ↑ ↓ | move the window to the next zone that way (↑ with nothing above maximizes, ↓ with nothing below restores; on a full screen window it leaves full screen) |
 | Alt + Shift + 1…9 | move the window to zone N |
+| Alt + Shift + ← / → | move the window to the monitor on that side, into the same zone there (a maximized window stays maximized; with two monitors either key goes to the other one) |
 | Alt + L / Alt + Shift + L | next / previous layout |
 | Alt + A | arrange every window into the zones |
 | Alt + F (Linux), Alt + Enter (Windows) | full screen on / off (press again to leave) |
 | Alt + Q | close the window |
 | Alt + M / Alt + Shift + M | minimize / bring back the last minimized window |
+
+From a terminal: `w-manager monitor left|right|up|down|next|prev`.
+
+## Auto arrange
+
+On by default: a window that opens goes into the next zone, filling the screen
+from the left, and the layout follows the number of windows:
+
+| Windows | Layout (default) |
+|---|---|
+| 1 | Halves (left half) |
+| 2 | Halves |
+| 3 | Thirds |
+| 4 or more | Grid 2x2 |
+
+When a window closes (or moves to another workspace), the others close the gap.
+Windows keep their order, so a swap made with Alt + arrows stays. Dialogs and
+windows that open floating are never moved, and neither are full screen windows
+or the apps you list as excluded.
+
+Everything is in the settings (*Auto arrange*): on / off, the layout for each
+window count (add rows for 5, 6… windows; *Maximized* is one window over the
+whole screen), or *Active layout* to always use the layout picked with Alt + L,
+whether closing a window rearranges, and the apps to leave alone (window class
+on Linux, e.g. `gimp`; program name on Windows, e.g. `steam.exe`).
+
+From a terminal: `w-manager auto on|off`, `w-manager auto steps halves halves thirds grid`,
+`w-manager auto mode count|active`, `w-manager auto on-close on|off`,
+`w-manager auto exclude gimp steam`, `w-manager auto now` (arrange the current
+workspace with these rules). In `layouts.json`:
+
+```json
+"auto": { "enabled": true, "mode": "count", "steps": ["halves", "halves", "thirds", "grid"],
+          "on_close": true, "exclude": [] }
+```
+
+Who listens for new windows: on Omarchy the bar widget keeps `w-manager watch`
+running; on Arch `w-manager.conf` starts it (`exec-once`); on Windows it is part
+of the daemon. Only one listener runs per session.
 
 ## Tray icon and settings
 

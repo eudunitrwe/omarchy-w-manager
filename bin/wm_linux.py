@@ -393,7 +393,7 @@ def run_settings():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk
 
-    page = next((a for a in sys.argv[2:] if a in ("layouts", "general", "keys", "updates")), "layouts")
+    page = next((a for a in sys.argv[2:] if a in ("layouts", "auto", "general", "keys", "updates")), "layouts")
 
     class Settings(Gtk.Application):
         def __init__(self):
@@ -414,6 +414,7 @@ def run_settings():
             header.set_title_widget(Gtk.StackSwitcher(stack=self.stack))
             win.set_titlebar(header)
             for name, title, build in (("layouts", "Layouts", self.layouts_page),
+                                       ("auto", "Auto arrange", self.auto_page),
                                        ("general", "General", self.general_page),
                                        ("keys", "Keys", self.keys_page),
                                        ("updates", "Updates", self.updates_page)):
@@ -543,6 +544,108 @@ def run_settings():
                 self.new_name.set_text("")
                 self.new_spec.set_text("")
                 self.fill_layouts()
+
+        # ---- auto arrange
+        def auto_page(self, box):
+            self.auto_box = box
+            self.fill_auto()
+
+        def fill_auto(self):
+            box = self.auto_box
+            while (child := box.get_first_child()) is not None:
+                box.remove(child)
+            cfg = core.load_config()
+            auto = cfg["auto"]
+            error = self.label("", "error", wrap=True)
+
+            def apply(args):
+                if self.run_cli(["auto", *args], error):
+                    GLib.idle_add(self.fill_auto)
+
+            def switch_row(text, help_text, active, args_for):
+                r = Gtk.Box(spacing=10)
+                v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                v.append(self.label(text))
+                v.append(self.label(help_text, "dim", wrap=True))
+                r.append(v)
+                sw = Gtk.Switch(active=active, valign=Gtk.Align.CENTER)
+                sw.connect("notify::active", lambda s, p: apply(args_for(s.get_active())))
+                r.append(sw)
+                box.append(r)
+
+            switch_row("Arrange windows as they open",
+                       "A new window goes into the next zone, starting from the left of the screen.",
+                       auto["enabled"], lambda on: ["on" if on else "off"])
+            if not auto["enabled"]:
+                box.append(error)
+                return
+
+            mode = Gtk.Box(spacing=0)
+            mode.add_css_class("linked")
+            by_count = Gtk.ToggleButton(label="By window count", active=auto["mode"] == "count")
+            by_active = Gtk.ToggleButton(label="Active layout (Alt+L)", group=by_count,
+                                         active=auto["mode"] == "active")
+            by_count.connect("toggled", lambda b: b.get_active() and auto["mode"] != "count" and apply(["mode", "count"]))
+            by_active.connect("toggled", lambda b: b.get_active() and auto["mode"] != "active" and apply(["mode", "active"]))
+            mode.append(by_count)
+            mode.append(by_active)
+            box.append(mode)
+
+            if auto["mode"] == "count":
+                options = [(l["id"], l["name"]) for l in cfg["layouts"]] + [("full", "Maximized")]
+                names = Gtk.StringList.new([name for _, name in options])
+                grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+                steps = list(auto["steps"])
+                for i, lid in enumerate(steps):
+                    n = i + 1
+                    text = f"{n}+ windows" if i == len(steps) - 1 else f"{n} window" + ("s" if n > 1 else "")
+                    grid.attach(self.label(text), 0, i, 1, 1)
+                    dd = Gtk.DropDown(model=names, hexpand=True)
+                    ids = [x for x, _ in options]
+                    dd.set_selected(ids.index(lid) if lid in ids else 0)
+
+                    def changed(d, p, i=i, ids=ids):
+                        new = list(steps)
+                        new[i] = ids[d.get_selected()]
+                        if new != steps:
+                            apply(["steps", *new])
+
+                    dd.connect("notify::selected", changed)
+                    grid.attach(dd, 1, i, 1, 1)
+                box.append(grid)
+                row = Gtk.Box(spacing=8)
+                add = Gtk.Button(label="Add a row", sensitive=len(steps) < core.MAX_STEPS)
+                add.connect("clicked", lambda b: apply(["steps", *steps, steps[-1]]))
+                rem = Gtk.Button(label="Remove last row", sensitive=len(steps) > 1)
+                rem.connect("clicked", lambda b: apply(["steps", *steps[:-1]]))
+                row.append(add)
+                row.append(rem)
+                box.append(row)
+                box.append(self.label("The layout for each number of windows; the last row is used for more "
+                                      "windows. Maximized = one window over the whole screen.", "dim", wrap=True))
+            else:
+                box.append(self.label("Always the active layout; windows past the last zone start again at "
+                                      "zone 1.", "dim", wrap=True))
+
+            switch_row("Rearrange when a window closes", "The other windows fill the gap it leaves.",
+                       auto["on_close"], lambda on: ["on-close", "on" if on else "off"])
+
+            box.append(self.label("Apps to leave alone (window class, comma separated)"))
+            row = Gtk.Box(spacing=8)
+            exclude = Gtk.Entry(text=", ".join(auto["exclude"]), hexpand=True, placeholder_text="e.g. gimp, steam")
+            save = Gtk.Button(label="Save")
+
+            def save_exclude(*_):
+                apply(["exclude", *[x.strip() for x in exclude.get_text().split(",") if x.strip()]])
+
+            exclude.connect("activate", save_exclude)
+            save.connect("clicked", save_exclude)
+            row.append(exclude)
+            row.append(save)
+            box.append(row)
+            box.append(self.label("Dialogs and windows that open floating are never moved. "
+                                  "`hyprctl clients` shows the class of each window.", "dim", wrap=True))
+            box.append(error)
 
         # ---- general
         def general_page(self, box):

@@ -32,5 +32,30 @@
   "update.done": "Actualizat. Modificările se încarcă singure.",
   "update.error": "Nu s-au putut verifica actualizările.",
   "update.check": "Caută actualizări",
-  "update.install": "Actualizează acum"
+  "update.install": "Actualizează acum",
+  "section.auto": "Aranjare automată",
+  "auto.enabled": "Aranjează ferestrele când se deschid",
+  "auto.enabled.help": "O fereastră nouă intră în zona următoare, începând din stânga ecranului.",
+  "auto.mode.count": "După nr. de ferestre",
+  "auto.mode.active": "Aranjamentul activ",
+  "auto.mode.count.help": "Alege aranjamentul pentru fiecare număr de ferestre; ultimul rând e folosit și pentru mai multe.",
+  "auto.mode.active.help": "Mereu aranjamentul ales mai sus (Alt + L); ferestrele de după ultima zonă reîncep de la zona 1.",
+  "auto.windows": {
+    "one": "%1 fereastră",
+    "few": "%1 ferestre",
+    "other": "%1 de ferestre"
+  },
+  "auto.windows.more": {
+    "one": "%1+ ferestre",
+    "few": "%1+ ferestre",
+    "other": "%1+ ferestre"
+  },
+  "auto.full": "Maximizat",
+  "auto.step.add": "Adaugă un rând",
+  "auto.step.remove": "Șterge ultimul rând",
+  "auto.onclose": "Rearanjează când se închide o fereastră",
+  "auto.onclose.help": "Celelalte ferestre umplu locul rămas liber.",
+  "auto.exclude": "Aplicații de lăsat în pace (clasă, separate prin virgulă)",
+  "auto.exclude.help": "Apasă Enter ca să salvezi. Dialogurile și ferestrele care se deschid plutitoare nu sunt mutate.",
+  "key.monitor": "Mută pe monitorul din partea aceea (aceeași zonă)"
 }

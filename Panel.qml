@@ -11,7 +11,8 @@ import qs.Ui
 //
 // The keys live in Hyprland (~/.config/hypr/bindings.lua) and call the w-manager
 // CLI; this widget only shows the active layout and is a quicker way to pick
-// one, arrange the windows, or add a layout. Everything goes through the CLI,
+// one, arrange the windows, add a layout, or set up auto arrange (it also
+// keeps `w-manager watch` running, which arranges windows as they open). Everything goes through the CLI,
 // so the layouts file stays the same one the Windows version reads:
 //   ~/.config/w-manager/layouts.json   layouts and keys
 //   ~/.local/state/w-manager/state.json  active layout
@@ -40,6 +41,9 @@ Panel {
   property string updateMessage: ""
   property int cursorIndex: 0
   property bool cursorActive: false
+  // Auto arrange options (layouts.json "auto"), as `w-manager status` reports them.
+  property var auto: ({ enabled: true, mode: "count", steps: ["halves", "halves", "thirds", "grid"], on_close: true, exclude: [] })
+  property string fullName: "Maximized"
 
   readonly property var activeLayout: {
     for (var i = 0; i < layouts.length; i++) if (layouts[i].id === activeId) return layouts[i]
@@ -63,6 +67,53 @@ Panel {
       if (zones.length > 0) out.push({ id: l.id.slice(0, 40), name: String(l.name || l.id).slice(0, 60), zones: zones })
     }
     return out
+  }
+
+  function cleanAuto(a) {
+    var out = { enabled: true, mode: "count", steps: ["halves"], on_close: true, exclude: [] }
+    if (!a || typeof a !== "object") return out
+    out.enabled = a.enabled === true
+    out.on_close = a.on_close === true
+    out.mode = a.mode === "active" ? "active" : "count"
+    if (Array.isArray(a.steps)) {
+      var steps = a.steps.filter(function(x) { return typeof x === "string" }).slice(0, 9).map(function(x) { return x.slice(0, 40) })
+      if (steps.length > 0) out.steps = steps
+    }
+    if (Array.isArray(a.exclude)) out.exclude = a.exclude.filter(function(x) { return typeof x === "string" }).slice(0, 50).map(function(x) { return x.slice(0, 100) })
+    return out
+  }
+
+  // Layouts an auto step can use: every layout plus "full" (maximized).
+  readonly property var stepOptions: {
+    var out = layouts.map(function(l) { return { value: l.id, label: l.name } })
+    out.push({ value: "full", label: strings.t("auto.full") })
+    return out
+  }
+
+  function setStep(index, value) {
+    var steps = root.auto.steps.slice()
+    steps[index] = value
+    run(["auto", "steps"].concat(steps))
+  }
+
+  function addStep() {
+    var steps = root.auto.steps.slice()
+    if (steps.length >= 9) return
+    steps.push(steps[steps.length - 1])
+    run(["auto", "steps"].concat(steps))
+  }
+
+  function removeStep() {
+    var steps = root.auto.steps.slice()
+    if (steps.length <= 1) return
+    steps.pop()
+    run(["auto", "steps"].concat(steps))
+  }
+
+  function stepLabel(index) {
+    var n = index + 1
+    var last = index === root.auto.steps.length - 1
+    return (last ? strings.tn("auto.windows.more", n) : strings.tn("auto.windows", n)).arg(Commons.I18n.formatNumber(n))
   }
 
   function refresh() { if (!statusProc.running) statusProc.running = true; else refreshAgain.restart() }
@@ -101,6 +152,7 @@ Panel {
           root.layouts = root.cleanLayouts(data.layouts)
           root.activeId = typeof data.active === "string" ? data.active : ""
           if (typeof data.version === "string" && /^\d+\.\d+\.\d+$/.test(data.version)) root.version = data.version
+          root.auto = root.cleanAuto(data.auto)
         } catch (e) {}
       }
     }
@@ -118,6 +170,21 @@ Panel {
   }
 
   Process { id: editorProc }
+
+  // Auto arrange listens to Hyprland's events while the bar runs. Only one
+  // listener runs per session (a lock); a second one exits with 3 and this
+  // tries again later, so a reload or a second bar hands over cleanly.
+  Process {
+    id: watchProc
+    command: root.cli.concat(["watch"])
+    onExited: function(code) {
+      if (code === 127) return
+      watchRestart.interval = code === 3 ? 30000 : 5000
+      watchRestart.restart()
+    }
+  }
+
+  Timer { id: watchRestart; interval: 5000; onTriggered: watchProc.running = true }
 
   function checkUpdates() {
     if (updateCheckProc.running || updateInstallProc.running) return
@@ -198,7 +265,10 @@ Panel {
     onFileChanged: root.refresh()
   }
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: {
+    refresh()
+    watchProc.running = true
+  }
 
   onOpenedChanged: {
     if (!opened) return
@@ -510,6 +580,149 @@ Panel {
 
         PanelSeparator { foreground: root.bar.foreground }
 
+        // ---------- Auto arrange ----------
+        Column {
+          id: autoSection
+          width: parent.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: strings.t("section.auto")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          Toggle {
+            width: parent.width
+            label: strings.t("auto.enabled")
+            description: strings.t("auto.enabled.help")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            checked: root.auto.enabled
+            onClicked: root.run(["auto", root.auto.enabled ? "off" : "on"])
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.auto.enabled
+
+            ButtonGroup {
+              width: parent.width
+              options: [
+                { value: "count", label: strings.t("auto.mode.count") },
+                { value: "active", label: strings.t("auto.mode.active") }
+              ]
+              value: root.auto.mode
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              fontSize: Style.font.bodySmall
+              onChanged: function(v) { root.run(["auto", "mode", v]) }
+            }
+
+            Grid {
+              id: stepGrid
+              visible: root.auto.mode === "count"
+              width: parent.width
+              columns: 2
+              columnSpacing: Style.space(8)
+              rowSpacing: Style.space(6)
+              readonly property real cellWidth: (width - columnSpacing) / 2
+
+              Repeater {
+                model: root.auto.steps.length
+                Dropdown {
+                  required property int index
+                  width: stepGrid.cellWidth
+                  label: root.stepLabel(index)
+                  options: root.stepOptions
+                  value: root.auto.steps[index] || ""
+                  fontFamily: root.bar.fontFamily
+                  onChanged: function(v) { root.setStep(index, v) }
+                }
+              }
+            }
+
+            Row {
+              visible: root.auto.mode === "count"
+              width: parent.width
+              spacing: Style.space(6)
+              readonly property real cellWidth: (width - spacing) / 2
+
+              Button {
+                width: parent.cellWidth
+                iconText: "󰐕"
+                text: strings.t("auto.step.add")
+                fontSize: Style.font.bodySmall
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                bordered: true
+                enabled: root.auto.steps.length < 9
+                onClicked: root.addStep()
+              }
+
+              Button {
+                width: parent.cellWidth
+                iconText: "󰍴"
+                text: strings.t("auto.step.remove")
+                fontSize: Style.font.bodySmall
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                bordered: true
+                enabled: root.auto.steps.length > 1
+                onClicked: root.removeStep()
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.auto.mode === "count" ? strings.t("auto.mode.count.help") : strings.t("auto.mode.active.help")
+              wrapMode: Text.Wrap
+              color: root.bar.foreground
+              opacity: 0.55
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("auto.onclose")
+              description: strings.t("auto.onclose.help")
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              checked: root.auto.on_close
+              onClicked: root.run(["auto", "on-close", root.auto.on_close ? "off" : "on"])
+            }
+
+            TextField {
+              id: excludeField
+              width: parent.width
+              placeholderText: strings.t("auto.exclude")
+              text: root.auto.exclude.join(", ")
+              maximumLength: 400
+              foreground: root.bar.foreground
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.body
+              onAccepted: root.run(["auto", "exclude"].concat(text.split(",").map(function(x) { return x.trim() }).filter(function(x) { return x !== "" })))
+              Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("auto.exclude.help")
+              wrapMode: Text.Wrap
+              color: root.bar.foreground
+              opacity: 0.55
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
+
         // ---------- Updates ----------
         Column {
           width: parent.width
@@ -599,6 +812,7 @@ Panel {
             model: [
               ["Alt + ← → ↑ ↓", "key.move"],
               ["Alt + Shift + 1…9", "key.zone"],
+              ["Alt + Shift + ← →", "key.monitor"],
               ["Alt + L / Shift", "key.layout"],
               ["Alt + A", "key.arrange"],
               ["Alt + F", "key.fullscreen"],

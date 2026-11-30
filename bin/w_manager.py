@@ -23,6 +23,14 @@ Default keys (Linux: bound in Hyprland; Windows: `w-manager daemon`):
   Alt+L / Alt+Shift+L     next / previous layout
   Alt+A                   arrange every window of the workspace into the zones
   Alt+Shift+1..9          move the window to zone N
+  Alt+Shift+Left/Right    move the window to the monitor on that side (same
+                          zone there; with one other monitor, either key)
+
+Auto arrange (on by default): a window that opens goes into the next zone,
+from the left of the screen; the layout follows the number of windows
+(1-2 Halves, 3 Thirds, 4+ Grid 2x2, all changeable in the settings). On
+Linux `w-manager watch` listens to Hyprland's events (the Omarchy bar widget
+or the exec-once line starts it); on Windows the daemon does it.
 """
 
 from __future__ import annotations
@@ -34,7 +42,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.0.0"
+VERSION = "2.2.0"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -55,6 +63,8 @@ DEFAULT_CONFIG = {
         "next-layout": "alt+l",
         "prev-layout": "alt+shift+l",
         "arrange": "alt+a",
+        "monitor-left": "alt+shift+left",
+        "monitor-right": "alt+shift+right",
         "zones": "alt+shift",
     },
     "layouts": [
@@ -65,7 +75,22 @@ DEFAULT_CONFIG = {
         {"id": "main-stack", "name": "Main + stack", "spec": "main 60 2"},
         {"id": "grid", "name": "Grid 2x2", "spec": "grid 2x2"},
     ],
+    # Arrange windows by themselves when they open (and close).
+    "auto": {
+        "enabled": True,
+        # count: the layout depends on how many windows there are (steps[n-1]
+        # for n windows, the last step for more); active: always the layout
+        # picked with Alt+L, windows past the last zone start over at zone 1.
+        "mode": "count",
+        "steps": ["halves", "halves", "thirds", "grid"],
+        "on_close": True,  # close the gap a closed window leaves
+        "exclude": [],  # app classes (Linux) / program names (Windows) left alone
+    },
 }
+
+# Pseudo layout for an auto step: one zone, the whole work area.
+FULL_LAYOUT = {"id": "full", "name": "Maximized", "zones": [[0.0, 0.0, 1.0, 1.0]], "spec": "cols 100"}
+MAX_STEPS = 9
 
 NOTIFY_HOOK = None  # set by the Windows tray
 
@@ -223,6 +248,7 @@ def load_config():
     if isinstance(raw.get("keys"), dict):
         keys.update(raw["keys"])
     cfg["keys"] = keys
+    cfg["auto"] = clean_auto(raw.get("auto"))
 
     layouts = []
     for entry in (raw.get("layouts") or [])[:MAX_LAYOUTS]:
@@ -246,6 +272,25 @@ def load_config():
     return cfg
 
 
+def clean_auto(raw):
+    auto = dict(DEFAULT_CONFIG["auto"])
+    if not isinstance(raw, dict):
+        return auto
+    for key in ("enabled", "on_close"):
+        if key in raw:
+            auto[key] = bool(raw[key])
+    if raw.get("mode") in ("count", "active"):
+        auto["mode"] = raw["mode"]
+    steps = raw.get("steps")
+    if isinstance(steps, list):
+        steps = [slugify(str(x)) for x in steps if isinstance(x, str) and x.strip()][:MAX_STEPS]
+        if steps:
+            auto["steps"] = steps
+    if isinstance(raw.get("exclude"), list):
+        auto["exclude"] = [str(x).strip()[:100] for x in raw["exclude"] if str(x).strip()][:50]
+    return auto
+
+
 def load_state():
     st = read_json(state_path(), {})
     if not isinstance(st, dict):
@@ -253,6 +298,8 @@ def load_state():
     st.setdefault("active", "")
     st.setdefault("saved", {})
     st.setdefault("minimized", [])
+    if not isinstance(st.get("auto"), dict):
+        st["auto"] = {}  # workspace -> {"order": [window ids], "layout": id}
     return st
 
 
@@ -428,6 +475,25 @@ class Hyprland:
     def work_area(self, w):
         mons = self._json("monitors") or []
         mon = next((m for m in mons if m["id"] == w.get("monitor")), mons[0])
+        return self._mon_area(mon)
+
+    def monitors(self):
+        """Every monitor as {"key", "area", "workspace"} (its shown workspace)."""
+        return [{"key": str(m["id"]), "area": self._mon_area(m), "workspace": m.get("activeWorkspace", {}).get("id")}
+                for m in (self._json("monitors") or []) if not m.get("disabled")]
+
+    def monitor_key(self, w) -> str:
+        return str(w.get("monitor"))
+
+    def move_to_monitor(self, w, mon, rect, maximize=False):
+        win = f'address:{w["address"]}'
+        ws = mon["workspace"]
+        self._dispatch(f'hl.dsp.window.move({{ workspace = "{ws}", follow = true, window = "{win}" }})',
+                       f"movetoworkspace {ws},{win}")
+        self.place(w, rect)
+
+    @staticmethod
+    def _mon_area(mon):
         scale = mon.get("scale") or 1
         width, height = mon["width"] / scale, mon["height"] / scale
         if mon.get("transform", 0) % 2 == 1:
@@ -438,7 +504,7 @@ class Hyprland:
     def remember(self, w):
         return {"rect": list(self.rect(w)), "floating": bool(w.get("floating"))}
 
-    def place(self, w, rect):
+    def place(self, w, rect, focus=True):
         win = f'address:{w["address"]}'
         if w.get("fullscreen"):
             self._fullscreen_toggle(win)
@@ -452,7 +518,8 @@ class Hyprland:
         # With follow_mouse the window under the cursor would take focus once
         # this one moves away; keep focus on the window that was moved.
         self._dispatch(f'hl.dsp.window.alter_zorder({{ window = "{win}", mode = "top" }})', f"alterzorder top,{win}")
-        self._focus_window(win)
+        if focus:
+            self._focus_window(win)
 
     def maximize(self, w, area, gap):
         self.place(w, (area[0] + gap, area[1] + gap, area[2] - 2 * gap, area[3] - 2 * gap))
@@ -518,6 +585,35 @@ class Hyprland:
         ws = w.get("workspace", {}).get("id")
         return [c for c in (self._json("clients") or [])
                 if c.get("workspace", {}).get("id") == ws and c.get("mapped", True) and not c.get("hidden")]
+
+    # -- auto arrange
+    def workspace_key(self, w) -> str:
+        return str(w.get("workspace", {}).get("id"))
+
+    def workspace_ref(self, key):
+        """Something workspace_windows() and work_area() take, for a workspace
+        that may have no window left; None when the workspace is gone."""
+        try:
+            wsid = int(key)
+        except ValueError:
+            return None
+        ws = next((x for x in (self._json("workspaces") or []) if x.get("id") == wsid), None)
+        return {"workspace": {"id": wsid}, "monitor": ws.get("monitorID")} if ws else None
+
+    def is_tiled(self, w) -> bool:
+        return not w.get("floating")
+
+    def is_fullscreen(self, w, st) -> bool:
+        return bool(w.get("fullscreen")) or bool(w.get("pinned"))
+
+    def app_name(self, w) -> str:
+        return str(w.get("class") or w.get("initialClass") or "")
+
+    def is_placed(self, w, rect) -> bool:
+        return bool(w.get("floating")) and same_rect(self.rect(w), rect, tol=2)
+
+    def focus(self, w):
+        self._focus_window(f'address:{w["address"]}')
 
     def notify(self, text: str):
         try:
@@ -602,8 +698,13 @@ class Win32:
         r = self._frame(hwnd)
         return (r.left, r.top, r.right - r.left, r.bottom - r.top)
 
+    def _monitor(self, w):
+        if w.get("monitor"):
+            return self.wt.HMONITOR(int(w["monitor"]))
+        return self.user32.MonitorFromWindow(self._hwnd(w), 2)
+
     def work_area(self, w):
-        mon = self.user32.MonitorFromWindow(self._hwnd(w), 2)
+        mon = self._monitor(w)
         mi = self.MONITORINFO()
         mi.cbSize = self.ct.sizeof(mi)
         self.user32.GetMonitorInfoW(mon, self.ct.byref(mi))
@@ -613,7 +714,7 @@ class Win32:
     def remember(self, w):
         return {"rect": list(self.rect(w)), "floating": True}
 
-    def place(self, w, rect):
+    def place(self, w, rect, focus=True):
         hwnd = self._hwnd(w)
         if self.user32.IsZoomed(hwnd) or self.user32.IsIconic(hwnd):
             self.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -626,6 +727,34 @@ class Win32:
         x, y, width, height = (int(v) for v in rect)
         self.user32.SetWindowPos(hwnd, None, x - dl, y - dt, width + dl + dr, height + dt + db,
                                  0x0004 | 0x0010)  # NOZORDER | NOACTIVATE
+
+    def monitors(self):
+        found = []
+        MONITORENUMPROC = self.ct.WINFUNCTYPE(self.wt.BOOL, self.wt.HMONITOR, self.wt.HDC,
+                                              self.ct.POINTER(self.wt.RECT), self.wt.LPARAM)
+
+        def cb(hmon, hdc, rect, data):
+            mi = self.MONITORINFO()
+            mi.cbSize = self.ct.sizeof(mi)
+            if self.user32.GetMonitorInfoW(hmon, self.ct.byref(mi)):
+                r = mi.rcWork
+                found.append({"key": str(int(hmon)), "area": (r.left, r.top, r.right - r.left, r.bottom - r.top)})
+            return True
+
+        self.user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(cb), 0)
+        return found
+
+    def monitor_key(self, w) -> str:
+        return str(int(self._monitor(w) or 0))
+
+    def move_to_monitor(self, w, mon, rect, maximize=False):
+        # Twice: a monitor with another DPI scale resizes the window once it
+        # lands there, the second call puts it on the zone.
+        self.place(w, rect)
+        self.place(w, rect)
+        if maximize:
+            self.user32.ShowWindow(self._hwnd(w), 3)
+        self.user32.SetForegroundWindow(self._hwnd(w))
 
     def maximize(self, w, area, gap):
         self.user32.ShowWindow(self._hwnd(w), 3)  # SW_MAXIMIZE
@@ -696,29 +825,73 @@ class Win32:
                 return True
         return False
 
+    def is_app_window(self, hwnd) -> bool:
+        """A normal top-level window: shown, titled, not a tool window, popup or
+        hidden (cloaked) UWP frame."""
+        u = self.user32
+        hwnd = getattr(hwnd, "value", hwnd)
+        if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or u.GetWindowTextLengthW(hwnd) == 0:
+            return False
+        if u.GetWindowLongW(hwnd, -20) & 0x80:  # GWL_EXSTYLE, WS_EX_TOOLWINDOW
+            return False
+        if u.GetWindow(hwnd, 4):  # owned popup (dialogs)
+            return False
+        if hwnd == u.GetShellWindow():
+            return False
+        cloaked = self.wt.DWORD()
+        self.dwm.DwmGetWindowAttribute(hwnd, 14, self.ct.byref(cloaked), 4)
+        return not cloaked.value
+
     def workspace_windows(self, w):
-        target = self.user32.MonitorFromWindow(self._hwnd(w), 2)
+        target = self._monitor(w)
         found = []
         WNDENUMPROC = self.ct.WINFUNCTYPE(self.wt.BOOL, self.wt.HWND, self.wt.LPARAM)
-        GWL_EXSTYLE, WS_EX_TOOLWINDOW = -20, 0x80
         u = self.user32
 
         def cb(hwnd, _):
-            if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or u.GetWindowTextLengthW(hwnd) == 0:
-                return True
-            if u.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
-                return True
-            if u.GetWindow(hwnd, 4):  # owned popup
-                return True
-            cloaked = self.wt.DWORD()
-            self.dwm.DwmGetWindowAttribute(hwnd, 14, self.ct.byref(cloaked), 4)
-            if cloaked.value or u.MonitorFromWindow(hwnd, 2) != target:
-                return True
-            found.append({"id": str(hwnd)})
+            if self.is_app_window(hwnd) and u.MonitorFromWindow(hwnd, 2) == target:
+                found.append({"id": str(hwnd)})
             return True
 
         u.EnumWindows(WNDENUMPROC(cb), 0)
         return found
+
+    # -- auto arrange (the "workspace" is the monitor)
+    def workspace_key(self, w) -> str:
+        return str(int(self._monitor(w) or 0))
+
+    def workspace_ref(self, key):
+        return {"monitor": key} if key and key != "0" else None
+
+    def is_tiled(self, w) -> bool:
+        return False  # only windows W_Manager placed or saw open are arranged
+
+    def is_fullscreen(self, w, st) -> bool:
+        return w["id"] in st.get("fullscreen", {})
+
+    def app_name(self, w) -> str:
+        """Program file name, e.g. notepad.exe."""
+        pid = self.wt.DWORD()
+        self.user32.GetWindowThreadProcessId(self._hwnd(w), self.ct.byref(pid))
+        k32 = self.ct.WinDLL("kernel32")
+        k32.OpenProcess.restype = self.wt.HANDLE
+        h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = self.ct.create_unicode_buffer(1024)
+            size = self.wt.DWORD(1024)
+            if k32.QueryFullProcessImageNameW(self.wt.HANDLE(h), 0, buf, self.ct.byref(size)):
+                return os.path.basename(buf.value)
+            return ""
+        finally:
+            k32.CloseHandle(self.wt.HANDLE(h))
+
+    def is_placed(self, w, rect) -> bool:
+        return not self.user32.IsZoomed(self._hwnd(w)) and same_rect(self.rect(w), rect, tol=2)
+
+    def focus(self, w):
+        pass  # place() does not take the focus on Windows
 
     def notify(self, text: str):
         # Shown as the tray icon's tooltip; a popup on every layout switch would be too much.
@@ -764,10 +937,89 @@ def act_move(be, cfg, st, direction):
         be.restore(w, st["saved"].pop(wid, None))
 
 
-def snap_to(be, st, w, rect):
+def snap_to(be, st, w, rect, focus=True):
     be.leave_fullscreen(w, st)
     st["saved"].setdefault(be.window_id(w), be.remember(w))
-    be.place(w, rect)
+    be.place(w, rect, focus)
+
+
+def pick_monitor(monitors, current, direction):
+    """The monitor next to `current` that way; with none that way, the one
+    furthest the other way (so two monitors swap with either key)."""
+    cx = current["area"][0] + current["area"][2] / 2
+    cy = current["area"][1] + current["area"][3] / 2
+    others = [m for m in monitors if m["key"] != current["key"]]
+    if not others:
+        return None
+
+    def mcenter(m):
+        return (m["area"][0] + m["area"][2] / 2, m["area"][1] + m["area"][3] / 2)
+
+    if direction == "next":
+        ring = sorted(monitors, key=lambda m: (m["area"][0], m["area"][1]))
+        return ring[(ring.index(current) + 1) % len(ring)]
+    if direction == "prev":
+        ring = sorted(monitors, key=lambda m: (m["area"][0], m["area"][1]))
+        return ring[(ring.index(current) - 1) % len(ring)]
+    axis, sign = {"left": (0, -1), "right": (0, 1), "up": (1, -1), "down": (1, 1)}[direction]
+    here = (cx, cy)
+    ahead = [m for m in others if (mcenter(m)[axis] - here[axis]) * sign > 1]
+    if ahead:
+        return min(ahead, key=lambda m: abs(mcenter(m)[axis] - here[axis]) + 0.5 * abs(mcenter(m)[1 - axis] - here[1 - axis]))
+    return max(others, key=lambda m: (here[axis] - mcenter(m)[axis]) * sign)
+
+
+def map_rect(rect, src, dst):
+    """rect on work area src -> the same place, in proportion, on dst."""
+    fx, fy = (rect[0] - src[0]) / src[2], (rect[1] - src[1]) / src[3]
+    fw, fh = rect[2] / src[2], rect[3] / src[3]
+    w, h = min(dst[2], round(fw * dst[2])), min(dst[3], round(fh * dst[3]))
+    x = min(max(dst[0], round(dst[0] + fx * dst[2])), dst[0] + dst[2] - w)
+    y = min(max(dst[1], round(dst[1] + fy * dst[3])), dst[1] + dst[3] - h)
+    return (x, y, w, h)
+
+
+def act_monitor(be, cfg, st, direction):
+    """Move the active window to another monitor, into the same zone there
+    (or maximized, or at the same place in proportion)."""
+    w = be.active()
+    if not w:
+        return
+    be.leave_fullscreen(w, st)
+    monitors = be.monitors()
+    key = be.monitor_key(w)
+    current = next((m for m in monitors if m["key"] == key), None)
+    target = pick_monitor(monitors, current, direction) if current else None
+    if not target:
+        return
+    gap = be.gap(cfg)
+    src, dst = current["area"], target["area"]
+    rect = be.rect(w)
+    layout = active_layout(cfg, st)
+    src_rects = zone_rects(layout, src, gap)
+    zone = max(range(len(src_rects)), key=lambda i: overlap(rect, src_rects[i]))
+    maximized = be.is_maximized(w, src, gap)
+    if maximized:
+        new = (dst[0] + gap, dst[1] + gap, dst[2] - 2 * gap, dst[3] - 2 * gap)
+    elif overlap(rect, src_rects[zone]) >= 0.8:
+        new = zone_rects(layout, dst, gap)[zone]
+    else:
+        new = map_rect(rect, src, dst)
+    wid = be.window_id(w)
+    saved = st["saved"].get(wid)
+    if saved and saved.get("rect"):  # Alt+Down puts it back on this monitor
+        saved["rect"] = list(map_rect(saved["rect"], src, dst))
+    else:
+        st["saved"][wid] = be.remember(w)
+        st["saved"][wid]["rect"] = list(map_rect(rect, src, dst))
+    be.move_to_monitor(w, target, new, maximize=maximized)
+    # Linux: the move fires Hyprland's movewindowv2 and `w-manager watch`
+    # auto arranges both workspaces; Windows has no such event, so do it here.
+    if IS_WINDOWS and cfg["auto"]["enabled"]:
+        old = auto_forget(st, wid)
+        if old and cfg["auto"]["on_close"] and be.workspace_ref(old):
+            auto_arrange(be, cfg, st, be.workspace_ref(old))
+        auto_arrange(be, cfg, st, w, fresh={wid})
 
 
 def act_zone(be, cfg, st, n):
@@ -787,6 +1039,250 @@ def act_arrange(be, cfg, st):
     windows = sorted(be.workspace_windows(w), key=lambda c: center(be.rect(c)))
     for i, c in enumerate(windows):
         snap_to(be, st, c, rects[i % len(rects)])
+
+
+def find_layout(cfg, lid):
+    for lay in cfg["layouts"]:
+        if lay["id"] == lid:
+            return lay
+    return FULL_LAYOUT if lid == FULL_LAYOUT["id"] else None
+
+
+def auto_layout_for(cfg, st, count: int):
+    auto = cfg["auto"]
+    if auto["mode"] == "count" and count > 0:
+        steps = auto["steps"]
+        lay = find_layout(cfg, steps[min(count, len(steps)) - 1])
+        if lay:
+            return lay
+    return active_layout(cfg, st)
+
+
+def auto_forget(st, wid) -> str | None:
+    """Drop a window from every workspace's order; the workspace it was in."""
+    found = None
+    for key, entry in st["auto"].items():
+        if wid in entry.get("order", []):
+            entry["order"] = [x for x in entry["order"] if x != wid]
+            found = key
+    return found
+
+
+def auto_arrange(be, cfg, st, ref, fresh=()) -> None:
+    """Put the windows of ref's workspace into the zones of the auto layout.
+
+    The windows kept are the tiled ones, the ones W_Manager placed before and
+    the ones in `fresh` (just opened); dialogs and other floating windows the
+    user did not hand over stay where they are. Windows keep their order:
+    the zone each one is in now (so a swap with Alt+arrows sticks), then the
+    order of the last arrange; new windows come last, so they fill the
+    screen from the left.
+    """
+    key = be.workspace_key(ref)
+    entry = st["auto"].setdefault(key, {"order": [], "layout": ""})
+    known = {wid for e in st["auto"].values() for wid in e.get("order", [])}
+    exclude = {x.lower() for x in cfg["auto"]["exclude"]}
+    windows = []
+    for c in be.workspace_windows(ref):
+        wid = be.window_id(c)
+        if be.is_fullscreen(c, st) or be.app_name(c).lower() in exclude:
+            continue
+        if wid in fresh or wid in known or wid in st["saved"] or be.is_tiled(c):
+            windows.append(c)
+    for wid in (be.window_id(c) for c in windows):
+        auto_forget(st, wid)
+    if not windows:
+        st["auto"].pop(key, None)
+        return
+
+    area, gap = be.work_area(ref), be.gap(cfg)
+    prev = find_layout(cfg, entry.get("layout", ""))
+    prev_rects = zone_rects(prev, area, gap) if prev else []
+    prev_order = entry.get("order", [])
+
+    def sort_key(c):
+        wid, r = be.window_id(c), be.rect(c)
+        if wid in fresh or (wid not in prev_order and prev_order):
+            return (2, 0, 0, *center(r))
+        zone = max(range(len(prev_rects)), key=lambda i: overlap(r, prev_rects[i])) if prev_rects else 0
+        if prev_rects and overlap(r, prev_rects[zone]) < 0.3:
+            zone = len(prev_rects)
+        idx = prev_order.index(wid) if wid in prev_order else len(prev_order)
+        return (1, zone, idx, *center(r))
+
+    windows.sort(key=sort_key)
+    layout = auto_layout_for(cfg, st, len(windows))
+    rects = zone_rects(layout, area, gap)
+    # Placing takes no focus (that would pull the view to a workspace in the
+    # background); the window that had it gets it back at the end, since with
+    # follow_mouse the window left under the cursor would take it.
+    active = be.active()
+    active_id = be.window_id(active) if active else None
+    moved = False
+    for i, c in enumerate(windows):
+        target = rects[i % len(rects)]
+        if not be.is_placed(c, target):
+            snap_to(be, st, c, target, focus=False)
+            moved = True
+    if moved and active_id is not None:
+        focus = next((c for c in windows if be.window_id(c) == active_id), None)
+        if focus is not None:
+            be.focus(focus)
+    st["auto"][key] = {"order": [be.window_id(c) for c in windows], "layout": layout["id"]}
+    if layout is not FULL_LAYOUT:
+        st["active"] = layout["id"]
+
+
+def act_auto_now(be, cfg, st):
+    """Auto arrange the active window's workspace now (all its windows)."""
+    w = be.active()
+    if not w:
+        return
+    windows = be.workspace_windows(w)
+    auto_arrange(be, cfg, st, w, fresh={be.window_id(c) for c in windows
+                                        if not be.is_fullscreen(c, st)})
+
+
+# ---------------------------------------------------------------- Hyprland event listener
+
+
+def watch_lock():
+    """One listener per session: an exclusive lock held while it runs."""
+    import fcntl
+    os.makedirs(state_dir(), exist_ok=True)
+    f = open(os.path.join(state_dir(), "watch.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def run_watch():
+    """Listen to Hyprland's event socket and auto arrange on open / close /
+    move to another workspace. Exits 3 when another listener runs."""
+    if IS_WINDOWS:
+        raise SystemExit("w-manager: on Windows the daemon arranges windows")
+    import select
+    import socket
+
+    lock = watch_lock()
+    if lock is None:
+        print("w-manager: watch is already running", file=sys.stderr)
+        raise SystemExit(3)
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        raise SystemExit("w-manager: Hyprland is not running")
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = os.path.join(runtime, "hypr", sig, ".socket2.sock")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    be = Hyprland()
+    fresh, pending, buf = set(), set(), b""
+    first = None  # when the oldest pending event came in
+    QUIET, MAX_WAIT = 0.25, 1.0
+
+    def flush():
+        cfg = load_config()
+        if not cfg["auto"]["enabled"]:
+            return
+        st = load_state()
+        clients = {c["address"]: c for c in (be._json("clients") or [])}
+        new = set()
+        for addr in fresh:
+            c = clients.get(addr)
+            # Floating at open = a dialog or a window rule wants it floating.
+            if c and c.get("workspace", {}).get("id", -1) > 0 and not c.get("floating"):
+                new.add(addr)
+                pending.add(be.workspace_key(c))
+        for key in pending:
+            ref = be.workspace_ref(key)
+            if ref is None or int(ref["workspace"]["id"]) <= 0:
+                st["auto"].pop(key, None)
+                continue
+            try:
+                auto_arrange(be, cfg, st, ref, fresh=new)
+            except (subprocess.CalledProcessError, ValueError, KeyError) as e:
+                print(f"w-manager: watch: {e}", file=sys.stderr)
+        save_state(st)
+
+    while True:
+        timeout = None
+        if first is not None:
+            timeout = max(0.0, min(QUIET, first + MAX_WAIT - time.monotonic()))
+        ready, _, _ = select.select([sock], [], [], timeout)
+        if ready:
+            data = sock.recv(65536)
+            if not data:
+                raise SystemExit("w-manager: Hyprland closed the event socket")
+            buf += data
+            *lines, buf = buf.split(b"\n")
+            for raw in lines:
+                event, _, args = raw.decode("utf-8", "replace").partition(">>")
+                if event not in ("openwindow", "closewindow", "movewindowv2"):
+                    continue
+                addr = "0x" + args.split(",")[0]
+                if event == "openwindow":
+                    fresh.add(addr)
+                else:
+                    # The window left its workspace: close the gap there (if
+                    # wanted) and, when moved, fit it in on the new one.
+                    st = load_state()
+                    old = auto_forget(st, addr)
+                    # Hyprland reuses addresses: a new window must not inherit
+                    # what was remembered about a closed one.
+                    gone = event == "closewindow" and (st["saved"].pop(addr, None) is not None
+                                                       or st.get("fullscreen", {}).pop(addr, None) is not None)
+                    if old is not None or gone:
+                        save_state(st)
+                        if load_config()["auto"]["on_close"]:
+                            pending.add(old)
+                    if event == "movewindowv2":
+                        wsid = args.split(",")[1] if "," in args else ""
+                        if wsid.lstrip("-").isdigit() and int(wsid) > 0:
+                            pending.add(wsid)
+                if first is None and (fresh or pending):
+                    first = time.monotonic()
+            if first is not None and time.monotonic() - first < MAX_WAIT:
+                continue
+        if first is not None:
+            try:
+                flush()
+            except Exception as e:  # keep listening
+                print(f"w-manager: watch: {e}", file=sys.stderr)
+            fresh.clear()
+            pending.clear()
+            first = None
+
+
+def set_auto(key: str, value) -> None:
+    """Change one auto arrange option in layouts.json."""
+    if key in ("enabled", "on_close"):
+        value = bool(value)
+    elif key == "mode":
+        if value not in ("count", "active"):
+            raise ValueError("mode is count or active")
+    elif key == "steps":
+        cfg = load_config()
+        ids = [l["id"] for l in cfg["layouts"]] + [FULL_LAYOUT["id"]]
+        value = [str(v) for v in value]
+        if not 1 <= len(value) <= MAX_STEPS:
+            raise ValueError(f"give 1..{MAX_STEPS} layouts, one per window count")
+        bad = [v for v in value if v not in ids]
+        if bad:
+            raise ValueError(f"no layout '{bad[0]}' (have: {', '.join(ids)})")
+    elif key == "exclude":
+        value = [v.strip() for v in value if v.strip()][:50]
+    else:
+        raise ValueError(f"unknown auto option '{key}'")
+
+    def change(raw):
+        auto = raw.get("auto") if isinstance(raw.get("auto"), dict) else {}
+        auto[key] = value
+        raw["auto"] = auto
+
+    edit_layouts(change)
 
 
 def set_layout(cfg, st, lid):
@@ -890,7 +1386,7 @@ def run_daemon():
     keys = cfg["keys"]
     actions = {}
     names = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
-             "next-layout", "prev-layout", "arrange"]
+             "next-layout", "prev-layout", "arrange", "monitor-left", "monitor-right"]
     bindings = [(name, keys.get(name)) for name in names if keys.get(name)]
     zone_mod = keys.get("zones")
     if zone_mod:
@@ -925,9 +1421,76 @@ def run_daemon():
         user32.MessageBoxW(None, "These keys are used by another program and were skipped:\n\n"
                            + "\n".join(taken), "W_Manager", 0x30)
 
+    # Auto arrange: watch windows being shown / hidden / destroyed, then act
+    # once things are quiet for a moment (a timer on this thread's queue).
+    be = Win32()
+    events = {"fresh": set(), "gone": set(), "timer": 0}
+    user32.SetTimer.restype = ctypes.c_size_t
+    user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+    user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+    user32.SetWinEventHook.restype = wintypes.HANDLE
+    WINEVENTPROC = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                      wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+
+    def on_win_event(hook, event, hwnd, id_object, id_child, thread, when):
+        if id_object != 0 or id_child != 0 or not hwnd:  # OBJID_WINDOW only
+            return
+        try:
+            wid = str(int(hwnd))
+            if event == 0x8002:  # EVENT_OBJECT_SHOW
+                if not be.is_app_window(wintypes.HWND(int(hwnd))):
+                    return
+                events["fresh"].add(wid)
+            else:  # EVENT_OBJECT_DESTROY / HIDE
+                events["gone"].add(wid)
+            if events["timer"]:
+                user32.KillTimer(None, events["timer"])
+            events["timer"] = user32.SetTimer(None, 0, 300, None)
+        except Exception as e:
+            log(f"w-manager: event: {e}")
+
+    def auto_flush():
+        user32.KillTimer(None, events["timer"])
+        events["timer"] = 0
+        fresh, gone = events["fresh"], events["gone"]
+        events["fresh"], events["gone"] = set(), set()
+        cfg = load_config()
+        if not cfg["auto"]["enabled"]:
+            return
+        st = load_state()
+        refs = {}
+        for wid in gone - fresh:
+            if user32.IsWindow(wintypes.HWND(int(wid))) and user32.IsWindowVisible(wintypes.HWND(int(wid))):
+                continue  # hidden and shown again
+            key = auto_forget(st, wid)
+            if not user32.IsWindow(wintypes.HWND(int(wid))):  # handles are reused
+                st["saved"].pop(wid, None)
+                st.setdefault("fullscreen", {}).pop(wid, None)
+            if key and cfg["auto"]["on_close"]:
+                refs.setdefault(key, be.workspace_ref(key))
+        new = {wid for wid in fresh if be.is_app_window(wintypes.HWND(int(wid)))}
+        for wid in new:
+            ref = {"id": wid}
+            refs[be.workspace_key(ref)] = ref
+        for key, ref in refs.items():
+            if ref:
+                auto_arrange(be, cfg, st, ref, fresh=new)
+        save_state(st)
+
+    event_proc = WINEVENTPROC(on_win_event)  # kept alive while the loop runs
+    hook = user32.SetWinEventHook(0x8001, 0x8003, None, event_proc, 0, 0, 0x0002)  # OUTOFCONTEXT | SKIPOWNPROCESS
+    if not hook:
+        log("w-manager: auto arrange: SetWinEventHook failed")
+
     msg = wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0113 and not msg.hWnd and msg.wParam == events["timer"]:  # WM_TIMER
+                try:
+                    auto_flush()
+                except Exception as e:  # keep the daemon alive
+                    log(f"w-manager: auto arrange: {e}")
+                continue
             if msg.hWnd:  # the tray icon's window
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
@@ -941,11 +1504,15 @@ def run_daemon():
                         run_action(["move", name])
                     elif name in ("next-layout", "prev-layout"):
                         run_action(["layout", name.split("-")[0]])
+                    elif name.startswith("monitor-"):
+                        run_action(["monitor", name.split("-")[1]])
                     else:
                         run_action([name])
                 except Exception as e:  # keep the daemon alive
                     log(f"w-manager: {name}: {e}")
     finally:
+        if hook:
+            user32.UnhookWinEvent(wintypes.HANDLE(hook))
         if tray:
             tray.remove()
         for hid in actions:
@@ -972,7 +1539,7 @@ def set_option(key: str, value) -> None:
 
 
 KEY_NAMES = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
-             "next-layout", "prev-layout", "arrange", "zones"]
+             "next-layout", "prev-layout", "arrange", "monitor-left", "monitor-right", "zones"]
 
 
 def set_key(name: str, combo: str) -> None:
@@ -1264,6 +1831,8 @@ USAGE = """usage: w-manager <command>
 
   move left|right|up|down     move the active window to the next zone that way
   zone <n>                    move the active window to zone n
+  monitor left|right|up|down|next|prev
+                              move the active window to another monitor (same zone)
   arrange                     put every window of the workspace into the zones
   fullscreen                  full screen on / off for the active window
   close | minimize | unminimize
@@ -1281,7 +1850,16 @@ USAGE = """usage: w-manager <command>
   tray [--autostart]          (Linux without Omarchy) tray icon
   update check [--json] | update install
   token set <token> | token clear | token status   GitHub token for updates
-  daemon                      (Windows) hotkeys and tray icon
+  auto [status]               auto arrange settings
+  auto on|off                 arrange windows by themselves when they open
+  auto mode count|active      layout by window count, or always the active one
+  auto steps <id> <id> ...    layout for 1, 2, 3... windows (last one for more;
+                              "full" = maximized), e.g. auto steps halves halves thirds grid
+  auto on-close on|off        close the gap a closed window leaves
+  auto exclude [class ...]    apps auto arrange leaves alone (none = clear)
+  auto now                    auto arrange the active workspace now
+  watch                       (Linux) listen to Hyprland and auto arrange
+  daemon                      (Windows) hotkeys, tray icon and auto arrange
   stop                        (Windows) stop the running daemon
 
 specs: cols 60 40 | rows 50 50 | grid 3x2 | main 60 3 | main-right 65 2
@@ -1312,6 +1890,30 @@ def run_action(argv):
         return
     if cmd == "stop":
         print("stopped" if stop_daemon() else "not running")
+        return
+    if cmd == "watch":
+        return run_watch()
+    if cmd == "auto" and (not args or args[0] != "now"):
+        sub = (args or ["status"])[0]
+        try:
+            if sub in ("on", "off"):
+                set_auto("enabled", sub == "on")
+            elif sub == "mode" and len(args) == 2:
+                set_auto("mode", args[1])
+            elif sub == "steps" and len(args) >= 2:
+                set_auto("steps", args[1:])
+            elif sub in ("on-close", "on_close") and len(args) == 2:
+                set_auto("on_close", args[1] in ("on", "true", "1", "yes"))
+            elif sub == "exclude":
+                set_auto("exclude", [x for a in args[1:] for x in a.split(",")])
+            elif sub != "status":
+                raise SystemExit("w-manager: auto on|off | mode count|active | steps <id>... | "
+                                 "on-close on|off | exclude [class...] | now | status")
+        except ValueError as e:
+            raise SystemExit(f"w-manager: {e}")
+        a = load_config()["auto"]
+        print(f"{'on' if a['enabled'] else 'off'}, mode {a['mode']}, steps {' '.join(a['steps'])}, "
+              f"on close {'on' if a['on_close'] else 'off'}, exclude {', '.join(a['exclude']) or '-'}")
         return
     if cmd == "set":
         if len(args) != 2 or args[0] not in ("gap", "notify", "tray"):
@@ -1383,7 +1985,8 @@ def run_action(argv):
         active = active_layout(cfg, st)["id"]
         print(json.dumps({"active": active, "layouts": cfg["layouts"], "version": VERSION,
                           "gap": cfg.get("gap"), "notify": bool(cfg.get("notify", True)),
-                          "keys": cfg.get("keys")}, ensure_ascii=False))
+                          "keys": cfg.get("keys"), "auto": cfg["auto"],
+                          "full": FULL_LAYOUT}, ensure_ascii=False))
         return
 
     if cmd == "layout":
@@ -1443,10 +2046,16 @@ def run_action(argv):
         if not args or args[0] not in ("left", "right", "up", "down"):
             raise SystemExit("w-manager: move left|right|up|down")
         act_move(be, cfg, st, args[0])
+    elif cmd == "monitor":
+        if not args or args[0] not in ("left", "right", "up", "down", "next", "prev"):
+            raise SystemExit("w-manager: monitor left|right|up|down|next|prev")
+        act_monitor(be, cfg, st, args[0])
     elif cmd == "zone":
         act_zone(be, cfg, st, int(args[0]) if args and args[0].isdigit() else 0)
     elif cmd == "arrange":
         act_arrange(be, cfg, st)
+    elif cmd == "auto":  # auto now
+        act_auto_now(be, cfg, st)
     elif cmd == "fullscreen":
         w = be.active()
         if w:
