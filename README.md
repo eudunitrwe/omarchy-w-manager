@@ -1,13 +1,12 @@
-# Arch_D W_manager
+# W_Manager
 
 Zone layouts for windows, with the same Alt keys on Omarchy, on plain Arch
-with Hyprland (`hyprland.conf`) and on Windows. One Python file
-(`bin/arch-d-wmanager.py`, standard library only), plus an Omarchy bar widget
-(this folder).
+with Hyprland (`hyprland.conf`) and on Windows. A tray icon opens the settings
+(layouts, options, keys and updates from GitHub) on every platform.
 
 | Key | Action |
 |---|---|
-| Alt + ← → ↑ ↓ | move the window to the next zone that way (↑ with nothing above maximizes, ↓ with nothing below restores) |
+| Alt + ← → ↑ ↓ | move the window to the next zone that way (↑ with nothing above maximizes, ↓ with nothing below restores; on a full screen window it leaves full screen) |
 | Alt + Shift + 1…9 | move the window to zone N |
 | Alt + L / Alt + Shift + L | next / previous layout |
 | Alt + A | arrange every window into the zones |
@@ -15,9 +14,34 @@ with Hyprland (`hyprland.conf`) and on Windows. One Python file
 | Alt + Q | close the window |
 | Alt + M / Alt + Shift + M | minimize / bring back the last minimized window |
 
+## Tray icon and settings
+
+| Platform | Tray icon | Settings |
+|---|---|---|
+| Omarchy | this folder is the bar widget `yuki.w-manager`, in the bar's tray | its panel |
+| Arch + Hyprland | `w-manager tray` (StatusNotifierItem, for Waybar and other bars) | GTK 4 window |
+| Windows | part of `w-manager daemon` (notification area) | window (tkinter) |
+
+Left click opens the settings; right click (Arch, Windows) has a menu to pick a
+layout, arrange the windows, check for updates or quit. `w-manager settings`
+opens them from a terminal.
+
+## Updates
+
+The settings check the latest release of `github.com/eudunitrwe/w-manager` and
+update in place: a `git pull` of this folder on Omarchy, the release's source
+run through `linux/install.sh` on Arch, the release's Setup.exe run silently on
+Windows. From a terminal: `w-manager update check`, `w-manager update install`.
+
+The repository is private, so GitHub wants a token. W_Manager uses, in order,
+`W_MANAGER_GITHUB_TOKEN`, a token saved in Settings > Updates (or
+`w-manager token set <token>`), or the GitHub CLI login (`gh auth login`). A
+fine-grained token with read-only access to *Contents* of this repository is
+enough.
+
 ## Layouts
 
-`layouts.json` (Linux `~/.config/arch-d-wmanager/`, Windows `%APPDATA%\arch-d-wmanager\`) — the same
+`layouts.json` (Linux `~/.config/w-manager/`, Windows `%APPDATA%\w-manager\`) — the same
 file works on both, so you can copy it across. Each layout is a short `spec`
 or explicit `zones` as `[x, y, width, height]` fractions of the screen:
 
@@ -27,69 +51,73 @@ or explicit `zones` as `[x, y, width, height]` fractions of the screen:
 ```
 
 Specs: `cols 60 40`, `rows 50 50`, `grid 3x2`, `main 60 3`, `main-right 65 2`.
-From the CLI: `arch-d-wmanager layout add "Code" "cols 65 35"`, `arch-d-wmanager layout remove code`,
-`arch-d-wmanager layout list`. `"gap"` is pixels between zones (`"auto"` = Hyprland's
-gaps_out on Linux, 8 on Windows).
+From the CLI: `w-manager layout add "Code" "cols 65 35"`, `w-manager layout remove code`,
+`w-manager layout list`, `w-manager set gap 12|auto`, `w-manager set notify on|off`.
+`"gap"` is pixels between zones (`"auto"` = Hyprland's gaps_out on Linux, 8 on Windows).
+
+Settings from "Arch_D W_manager" 1.x (`arch-d-wmanager` folders) are moved over
+on the first run.
 
 ## Linux (Omarchy)
 
-- `~/.local/bin/arch-d-wmanager` → `bin/arch-d-wmanager.py`
-- keys in `~/.config/hypr/bindings.lua` (Arch_D W_manager block)
-- this folder is also the bar widget `yuki.arch-d-wmanager` (`~/.config/omarchy/plugins/yuki.arch-d-wmanager`): left click
-  opens the panel, right click = next layout, middle click = arrange.
-  Super + Alt + Z opens it from the keyboard.
+- `~/.local/bin/w-manager` → `bin/w_manager.py`
+- keys in `~/.config/hypr/bindings.lua` (W_Manager block)
+- this folder is the bar widget `yuki.w-manager` (`~/.config/omarchy/plugins/yuki.w-manager`),
+  in the bar's tray: left click opens the settings panel, right click = next
+  layout, middle click = arrange. Super + Alt + Z opens it from the keyboard.
 
 ## Arch Linux (Hyprland with hyprland.conf)
 
-Needs `hyprland` and `python` (`libnotify` optional, for the layout
-notification). No bar widget here; the keys and the CLI do everything.
+Needs `hyprland` and `python`; the tray icon and the settings window need
+`python-gobject` and `gtk4`; `libnotify` shows the layout notification.
 
 ```sh
-gh repo clone eudunitrwe/arch-d-wmanager && cd arch-d-wmanager
-linux/install.sh              # install or update (run again after git pull)
+sudo pacman -S --needed python python-gobject gtk4 libnotify
+gh repo clone eudunitrwe/w-manager && cd w-manager
+linux/install.sh              # install or update
 linux/install.sh --uninstall  # remove; layouts.json stays
 ```
 
-It installs `~/.local/bin/arch-d-wmanager`, puts the keys in
-`~/.config/hypr/arch-d-wmanager.conf` and adds
-`source = ~/.config/hypr/arch-d-wmanager.conf` to `hyprland.conf` (backup made
-first), then reloads Hyprland. It warns when `hyprland.conf` already binds one
-of the same keys. Change keys in `arch-d-wmanager.conf`; it is overwritten on
-update, so copy a line into `hyprland.conf` instead if you want to keep a change.
+It installs the program in `~/.local/share/w-manager` with the command
+`~/.local/bin/w-manager`, puts the keys and the tray autostart in
+`~/.config/hypr/w-manager.conf`, adds `source = ~/.config/hypr/w-manager.conf`
+to `hyprland.conf` (backup made first), adds "W_Manager settings" to the app
+launcher, reloads Hyprland and starts the tray icon. It warns when
+`hyprland.conf` already binds one of the same keys. Change keys in
+`w-manager.conf`; it is overwritten on update, so copy a line into
+`hyprland.conf` instead if you want to keep a change.
 
 The program finds out by itself whether Hyprland takes Lua dispatchers
 (Omarchy, `hyprland.lua`) or the classic ones (`hyprland.conf`); force one with
-`ARCH_D_WMANAGER_HYPR=lua` or `=classic`. Minimized windows wait on the hidden
+`W_MANAGER_HYPR=lua` or `=classic`. Minimized windows wait on the hidden
 workspace `special:minimized`; Alt + Shift + M brings back the last one.
 
 ## Windows
 
-Download `ArchD-WManager-Setup-<version>.exe` from the repository's Releases
+Download `W_Manager-Setup-<version>.exe` from the repository's Releases
 and run it. It installs for your user only (no administrator rights):
 
 - finds Python 3, or offers to install it with winget;
-- installs to `%LOCALAPPDATA%\Programs\Arch_D W_manager`;
-- adds Start menu entries: Arch_D W_manager (start), Stop, Edit layouts,
+- installs to `%LOCALAPPDATA%\Programs\W_Manager` and removes an
+  Arch_D W_manager 1.x install;
+- adds Start menu entries: W_Manager (start), W_Manager settings, Stop W_Manager,
   Read me, Uninstall;
-- optionally starts with Windows (on by default);
+- optionally starts with Windows (on by default, also a switch in the settings);
 - shows up in Settings > Apps, where it can be uninstalled. Uninstalling keeps
   your `layouts.json`.
 
-Silent install: `ArchD-WManager-Setup-<version>.exe /S`. Errors and keys that
-another program already uses are logged to
-`%LOCALAPPDATA%\arch-d-wmanager\daemon.log`. After changing `"keys"` in
-`layouts.json`, run Stop and then start it again; layout changes apply at once.
+The keys can be changed in the settings (Keys tab), which restarts the hotkeys.
+Errors and keys that another program already uses are logged to
+`%LOCALAPPDATA%\w-manager\daemon.log`. Silent install: `W_Manager-Setup-<version>.exe /S`.
 
-Without the installer: `python bin\arch-d-wmanager.py daemon` (Ctrl+C stops
-it), `... startup on|off`, `... stop`.
+Without the installer: `python bin\w_manager.py daemon` (Ctrl+C stops it),
+`... settings`, `... autostart on|off`, `... stop`.
 
-The keys are in `layouts.json` under `"keys"` (Windows only; on Linux edit
-bindings.lua). Note that a global Alt + ← / → takes over Back / Forward in browsers
-and Explorer, and Alt + Enter the Properties / full screen key of some apps (Explorer,
-Excel, games); change them there if
-that gets in the way.
+Note that a global Alt + ← / → takes over Back / Forward in browsers and
+Explorer, and Alt + Enter the Properties / full screen key of some apps
+(Explorer, Excel, games); change them in the settings if that gets in the way.
 
 ## Building the installer
 
 On Linux with NSIS (`pacman -S nsis`): `windows/build.sh` writes
-`dist/ArchD-WManager-Setup-<version>.exe`.
+`dist/W_Manager-Setup-<version>.exe`.

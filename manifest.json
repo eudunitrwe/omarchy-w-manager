@@ -1,19 +1,30 @@
 {
   "schemaVersion": 1,
-  "id": "yuki.arch-d-wmanager",
-  "name": "Arch_D W_manager",
-  "version": "1.2.0",
+  "id": "yuki.w-manager",
+  "name": "W_Manager",
+  "version": "2.0.0",
   "author": "yuki",
   "license": "MIT",
-  "description": "Zone layouts for windows with Alt keybindings, shared with the Arch_D W_manager tool on Windows.",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "Panel.qml" },
+  "description": "Zone window layouts with Alt keys, settings and updates from GitHub; the same tool runs on plain Arch and Windows.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
   "barWidget": {
-    "displayName": "Arch_D W_manager",
-    "description": "Shows the active window layout, switches layouts, arranges windows into zones and adds new layouts.",
+    "displayName": "W_Manager",
+    "description": "Tray icon whose panel is the W_Manager settings: layouts, shortcuts and updates.",
     "category": "Windows",
-    "aliases": ["arch-d-wmanager", "layout", "zones", "snap", "tiling", "windows"],
+    "aliases": [
+      "w-manager",
+      "layout",
+      "zones",
+      "snap",
+      "tiling",
+      "windows"
+    ],
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "tray"
   }
 }

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Arch_D W_manager: a small cross-platform window manager helper with zone layouts.
+"""W_Manager: a small cross-platform window manager helper with zone layouts.
 
 Runs on Linux (Hyprland, through hyprctl) and on Windows (Win32, through
-ctypes). Only the Python standard library is used.
+ctypes). The core uses only the Python standard library; the tray icon and
+settings window use GTK 4 through PyGObject on Linux (wm_linux.py) and
+Win32 + tkinter on Windows (wm_windows.py). On Omarchy the bar widget is the
+tray icon and its panel the settings.
 
 Both platforms read the same layouts file:
-  Linux    ~/.config/arch-d-wmanager/layouts.json
-  Windows  %APPDATA%\\arch-d-wmanager\\layouts.json
+  Linux    ~/.config/w-manager/layouts.json
+  Windows  %APPDATA%\\w-manager\\layouts.json
 
-Default keys (Linux: bound in Hyprland; Windows: `arch-d-wmanager daemon`):
+Default keys (Linux: bound in Hyprland; Windows: `w-manager daemon`):
   Alt+Left/Right/Up/Down  move the window to the next zone in that direction
                           (Up with nothing above maximizes, Down with nothing
                           below restores the window)
@@ -31,12 +34,15 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.2.0"
+VERSION = "2.0.0"
+REPO = "eudunitrwe/w-manager"
+APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
 
 DEFAULT_CONFIG = {
     "gap": "auto",
     "notify": True,
+    "tray": True,  # Linux: start the tray icon with Hyprland (exec-once)
     "keys": {
         "left": "alt+left",
         "right": "alt+right",
@@ -61,6 +67,8 @@ DEFAULT_CONFIG = {
     ],
 }
 
+NOTIFY_HOOK = None  # set by the Windows tray
+
 MAX_LAYOUTS = 64
 MAX_ZONES = 32
 
@@ -70,16 +78,35 @@ MAX_ZONES = 32
 
 def config_dir() -> str:
     if IS_WINDOWS:
-        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "arch-d-wmanager")
+        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "w-manager")
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "arch-d-wmanager")
+    return os.path.join(base, "w-manager")
 
 
 def state_dir() -> str:
     if IS_WINDOWS:
-        return os.path.join(os.environ.get("LOCALAPPDATA", config_dir()), "arch-d-wmanager")
+        return os.path.join(os.environ.get("LOCALAPPDATA", config_dir()), "w-manager")
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(base, "arch-d-wmanager")
+    return os.path.join(base, "w-manager")
+
+
+OLD_DIR_NAME = "arch-d-wmanager"  # before 2.0.0
+
+
+def migrate_old_dirs() -> None:
+    """Move settings from the Arch_D W_manager names (1.x) to W_Manager ones."""
+    for new in (config_dir(), state_dir()):
+        old = os.path.join(os.path.dirname(new), OLD_DIR_NAME)
+        if os.path.isdir(old) and not os.path.exists(new):
+            try:
+                os.replace(old, new)
+            except OSError:
+                pass
+
+
+def app_dir() -> str:
+    """Folder holding w_manager.py (symlinks resolved)."""
+    return os.path.dirname(os.path.realpath(__file__))
 
 
 def config_path() -> str:
@@ -185,7 +212,7 @@ def load_config():
         write_json(path, DEFAULT_CONFIG)
     raw = read_json(path, None)
     if not isinstance(raw, dict):
-        raise SystemExit(f"arch-d-wmanager: {path} is not valid JSON")
+        raise SystemExit(f"w-manager: {path} is not valid JSON")
     # 1.1.0 wrote Alt+F as the Windows full screen key; it is Alt+Enter now.
     if isinstance(raw.get("keys"), dict) and raw["keys"].get("fullscreen") == "alt+f":
         raw["keys"]["fullscreen"] = "alt+enter"
@@ -210,7 +237,7 @@ def load_config():
             try:
                 zones = parse_spec(entry["spec"])
             except (ValueError, IndexError) as e:
-                print(f"arch-d-wmanager: layout '{name}': {e}", file=sys.stderr)
+                print(f"w-manager: layout '{name}': {e}", file=sys.stderr)
         if zones:
             layouts.append({"id": lid, "name": name, "zones": zones[:MAX_ZONES], "spec": entry.get("spec")})
     if not layouts:
@@ -322,17 +349,17 @@ class Hyprland:
     dispatchers (`hl.dsp...`); one configured with hyprland.conf takes the
     classic ones (`movewindowpixel ...`). Which one is found once per run, by
     sending a harmless bad Lua dispatcher and reading the error. Override with
-    ARCH_D_WMANAGER_HYPR=lua or =classic.
+    W_MANAGER_HYPR=lua or =classic.
     """
 
     name = "hyprland"
 
     def __init__(self):
-        self._mode = os.environ.get("ARCH_D_WMANAGER_HYPR") or None
+        self._mode = os.environ.get("W_MANAGER_HYPR") or None
 
     def mode(self) -> str:
         if self._mode not in ("lua", "classic"):
-            out = subprocess.run(["hyprctl", "dispatch", "hl.dsp.arch_d_wmanager_probe"],
+            out = subprocess.run(["hyprctl", "dispatch", "hl.dsp.w_manager_probe"],
                                  capture_output=True, text=True)
             text = (out.stdout + out.stderr).lower()
             self._mode = "lua" if ("hl.dispatch" in text or "lua" in text) else "classic"
@@ -384,7 +411,7 @@ class Hyprland:
             return 10
 
     def active(self):
-        target = os.environ.get("ARCH_D_WMANAGER_WINDOW")  # for scripts and tests
+        target = os.environ.get("W_MANAGER_WINDOW")  # for scripts and tests
         if target:
             return next((c for c in (self._json("clients") or []) if c.get("address") == target), None)
         w = self._json("activewindow")
@@ -494,9 +521,9 @@ class Hyprland:
 
     def notify(self, text: str):
         try:
-            subprocess.Popen(["notify-send", "-a", "Arch_D W_manager", "-t", "1200",
-                              "-h", "string:x-canonical-private-synchronous:arch-d-wmanager",
-                              "Arch_D W_manager", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["notify-send", "-a", "W_Manager", "-t", "1200",
+                              "-h", "string:x-canonical-private-synchronous:w-manager",
+                              "W_Manager", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass  # notify-send (libnotify) is optional
 
@@ -694,7 +721,9 @@ class Win32:
         return found
 
     def notify(self, text: str):
-        pass  # The daemon shows nothing; a beep would be more annoying than useful.
+        # Shown as the tray icon's tooltip; a popup on every layout switch would be too much.
+        if NOTIFY_HOOK:
+            NOTIFY_HOOK(text)
 
 
 def backend():
@@ -702,7 +731,7 @@ def backend():
         return Win32()
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return Hyprland()
-    raise SystemExit("arch-d-wmanager: only Hyprland (Linux) and Windows are supported")
+    raise SystemExit("w-manager: only Hyprland (Linux) and Windows are supported")
 
 
 # ---------------------------------------------------------------- actions
@@ -763,7 +792,7 @@ def act_arrange(be, cfg, st):
 def set_layout(cfg, st, lid):
     ids = [l["id"] for l in cfg["layouts"]]
     if lid not in ids:
-        raise SystemExit(f"arch-d-wmanager: no layout '{lid}' (have: {', '.join(ids)})")
+        raise SystemExit(f"w-manager: no layout '{lid}' (have: {', '.join(ids)})")
     st["active"] = lid
 
 
@@ -829,7 +858,7 @@ def daemon_pid_path() -> str:
 def stop_daemon() -> bool:
     """Ask a running daemon to quit. True when one was running."""
     if not IS_WINDOWS:
-        raise SystemExit("arch-d-wmanager: stop is for Windows")
+        raise SystemExit("w-manager: stop is for Windows")
     import ctypes
     info = read_json(daemon_pid_path(), {})
     tid = info.get("thread") if isinstance(info, dict) else None
@@ -843,7 +872,7 @@ def stop_daemon() -> bool:
 
 def run_daemon():
     if not IS_WINDOWS:
-        raise SystemExit("arch-d-wmanager: the daemon is for Windows; on Linux, Hyprland binds the keys (see README)")
+        raise SystemExit("w-manager: the daemon is for Windows; on Linux, Hyprland binds the keys (see README)")
     import ctypes
     from ctypes import wintypes
 
@@ -852,9 +881,9 @@ def run_daemon():
 
     # One daemon per user session; a second start just exits.
     kernel32.CreateMutexW.restype = wintypes.HANDLE
-    mutex = kernel32.CreateMutexW(None, False, "Local\\ArchD-WManager-daemon")
+    mutex = kernel32.CreateMutexW(None, False, "Local\\W_Manager-daemon")
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        log("Arch_D W_manager is already running")
+        log("W_Manager is already running")
         return
 
     cfg = load_config()
@@ -872,23 +901,37 @@ def run_daemon():
         try:
             mods, vk = parse_hotkey(combo)
         except ValueError as e:
-            log(f"arch-d-wmanager: {e}")
+            log(f"w-manager: {e}")
             continue
         if not user32.RegisterHotKey(None, hid, mods | 0x4000, vk):  # MOD_NOREPEAT
-            log(f"arch-d-wmanager: {combo} is already taken by another program")
+            log(f"w-manager: {combo} is already taken by another program")
             taken.append(combo)
             continue
         actions[hid] = name
 
     write_json(daemon_pid_path(), {"pid": os.getpid(), "thread": kernel32.GetCurrentThreadId()})
-    log(f"Arch_D W_manager {VERSION}: {len(actions)} hotkeys active")
+    log(f"W_Manager {VERSION}: {len(actions)} hotkeys active")
+
+    global NOTIFY_HOOK
+    tray = None
+    try:
+        import wm_windows
+        tray = wm_windows.Tray(on_quit=lambda: user32.PostQuitMessage(0))
+        NOTIFY_HOOK = tray.set_tip
+        tray.set_tip("Layout: " + active_layout(cfg, load_state())["name"])
+    except Exception as e:  # the keys work without the icon
+        log(f"w-manager: tray icon: {e}")
     if taken and sys.stdout is None:  # started without a console: say it once on screen
         user32.MessageBoxW(None, "These keys are used by another program and were skipped:\n\n"
-                           + "\n".join(taken), "Arch_D W_manager", 0x30)
+                           + "\n".join(taken), "W_Manager", 0x30)
 
     msg = wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.hWnd:  # the tray icon's window
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+                continue
             if msg.message == 0x0312 and msg.wParam in actions:  # WM_HOTKEY
                 name = actions[msg.wParam]
                 try:
@@ -901,36 +944,323 @@ def run_daemon():
                     else:
                         run_action([name])
                 except Exception as e:  # keep the daemon alive
-                    log(f"arch-d-wmanager: {name}: {e}")
+                    log(f"w-manager: {name}: {e}")
     finally:
+        if tray:
+            tray.remove()
         for hid in actions:
             user32.UnregisterHotKey(None, hid)
-        log("Arch_D W_manager stopped")
+        log("W_Manager stopped")
         kernel32.CloseHandle(mutex)
 
 
-def install_startup(enable: bool):
-    if not IS_WINDOWS:
-        raise SystemExit("arch-d-wmanager: startup is for Windows; on Linux, Hyprland binds the keys")
-    folder = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\Startup")
-    path = os.path.join(folder, "arch-d-wmanager.vbs")
-    if not enable:
-        if os.path.exists(path):
-            os.remove(path)
-        print("arch-d-wmanager: removed from startup")
+# ---------------------------------------------------------------- settings
+
+
+def set_option(key: str, value) -> None:
+    """Change one top-level option in layouts.json (gap, notify, tray)."""
+    if key == "gap":
+        if value != "auto":
+            value = int(value)
+            if not 0 <= value <= 200:
+                raise ValueError("gap must be 0..200 or auto")
+    elif key in ("notify", "tray"):
+        value = bool(value)
+    else:
+        raise ValueError(f"unknown option '{key}'")
+    edit_layouts(lambda raw: raw.__setitem__(key, value))
+
+
+KEY_NAMES = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
+             "next-layout", "prev-layout", "arrange", "zones"]
+
+
+def set_key(name: str, combo: str) -> None:
+    """Change a Windows hotkey; empty turns it off. Validated before saving."""
+    if name not in KEY_NAMES:
+        raise ValueError(f"unknown key name '{name}'")
+    combo = combo.strip().lower()
+    if combo:
+        parse_hotkey(combo + ("+1" if name == "zones" else ""))
+
+    def change(raw):
+        keys = raw.get("keys") if isinstance(raw.get("keys"), dict) else {}
+        keys[name] = combo
+        raw["keys"] = keys
+
+    edit_layouts(change)
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def pythonw_path() -> str:
+    exe = sys.executable or "python"
+    if IS_WINDOWS:
+        w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(w):
+            return w
+    return exe
+
+
+def autostart_get() -> bool:
+    if IS_WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+                winreg.QueryValueEx(k, "W_Manager")
+                return True
+        except OSError:
+            return False
+    return bool(load_config().get("tray", True))
+
+
+def autostart_set(on: bool) -> None:
+    """Windows: the Run registry value starts the daemon (keys + tray) at sign-in.
+    Linux: Hyprland runs `w-manager tray --autostart`, which exits when this is off."""
+    if IS_WINDOWS:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            if on:
+                cmd = f'"{pythonw_path()}" "{os.path.join(app_dir(), "w_manager.py")}" daemon'
+                winreg.SetValueEx(k, "W_Manager", 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(k, "W_Manager")
+                except OSError:
+                    pass
+        # The 1.x CLI "startup on" left a script in the Startup folder.
+        old = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
+                           "arch-d-wmanager.vbs")
+        if os.path.exists(old):
+            os.remove(old)
+    else:
+        set_option("tray", on)
+
+
+def spawn_detached(args) -> None:
+    """Start a process that outlives this one, with no console window."""
+    if IS_WINDOWS:
+        subprocess.Popen(args, creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
+    else:
+        subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+
+
+def self_command(*args):
+    """The command line that runs this program with args."""
+    script = os.path.join(app_dir(), "w_manager.py")
+    return [pythonw_path() if IS_WINDOWS else sys.executable, script, *args]
+
+
+def is_omarchy_plugin() -> bool:
+    return os.path.isfile(os.path.join(os.path.dirname(app_dir()), "manifest.json"))
+
+
+# ---------------------------------------------------------------- updates from GitHub
+#
+# Releases of github.com/eudunitrwe/w-manager. The repository is private, so a
+# token is needed: W_MANAGER_GITHUB_TOKEN, the token saved in the settings
+# (state dir, github-token), or the GitHub CLI's (`gh auth token`). How the
+# update is applied depends on how this copy was installed:
+#   git checkout (Omarchy plugin)   git pull --ff-only
+#   Windows installer               download Setup.exe and run it silently
+#   linux/install.sh copy           download the source and run its install.sh
+
+MAX_DOWNLOAD = 64 * 1024 * 1024
+
+
+def token_path() -> str:
+    return os.path.join(state_dir(), "github-token")
+
+
+def token_get() -> str:
+    tok = os.environ.get("W_MANAGER_GITHUB_TOKEN", "").strip()
+    if tok:
+        return tok
+    try:
+        with open(token_path(), encoding="utf-8") as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=5,
+                             creationflags=0x08000000 if IS_WINDOWS else 0)  # CREATE_NO_WINDOW
+        tok = out.stdout.strip()
+        if out.returncode == 0 and re.fullmatch(r"[A-Za-z0-9_]{20,255}", tok):
+            return tok
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def token_source() -> str:
+    if os.environ.get("W_MANAGER_GITHUB_TOKEN", "").strip():
+        return "env"
+    if os.path.exists(token_path()):
+        return "saved"
+    return "gh" if token_get() else ""
+
+
+def token_set(tok: str) -> None:
+    tok = tok.strip()
+    if tok and not re.fullmatch(r"[A-Za-z0-9_]{20,255}", tok):
+        raise ValueError("that does not look like a GitHub token")
+    if not tok:
+        try:
+            os.remove(token_path())
+        except OSError:
+            pass
         return
-    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    if not os.path.exists(pythonw):
-        pythonw = sys.executable
-    script = os.path.abspath(__file__)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(f'CreateObject("WScript.Shell").Run """{pythonw}"" ""{script}"" daemon", 0, False\n')
-    print(f"arch-d-wmanager: starts with Windows ({path})")
+    os.makedirs(state_dir(), exist_ok=True)
+    fd = os.open(token_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(tok + "\n")
+
+
+class UpdateError(Exception):
+    pass
+
+
+def _http(url: str, accept: str, limit: int, auth: bool = True) -> bytes:
+    """GET with the token, following redirects by hand: GitHub sends downloads
+    to signed URLs that refuse a second Authorization header."""
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    tok = token_get() if auth else ""
+    for _ in range(5):
+        if not url.startswith("https://"):
+            raise UpdateError("refusing a non-HTTPS URL")
+        headers = {"Accept": accept, "User-Agent": "w-manager-updater", "X-GitHub-Api-Version": "2022-11-28"}
+        if tok and url.startswith("https://api.github.com/"):
+            headers["Authorization"] = f"Bearer {tok}"
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=30) as r:
+                data = r.read(limit + 1)
+                if len(data) > limit:
+                    raise UpdateError("download too large")
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+                url = e.headers["Location"]
+                continue
+            if e.code in (401, 403, 404):
+                raise UpdateError("GitHub refused access: the repository is private, so W_Manager needs a "
+                                  "GitHub token (Settings > Updates) or a logged-in GitHub CLI (gh auth login)")
+            raise UpdateError(f"GitHub answered HTTP {e.code}")
+        except urllib.error.URLError as e:
+            raise UpdateError(f"cannot reach GitHub: {e.reason}")
+    raise UpdateError("too many redirects")
+
+
+def parse_version(text: str):
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(text).strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def update_check() -> dict:
+    """Latest release vs this version. Raises UpdateError."""
+    data = json.loads(_http(f"https://api.github.com/repos/{REPO}/releases/latest",
+                            "application/vnd.github+json", 2 * 1024 * 1024))
+    tag = str(data.get("tag_name", ""))
+    latest = parse_version(tag)
+    if not latest:
+        raise UpdateError(f"unexpected release tag '{tag[:40]}'")
+    assets = [{"name": str(a.get("name", "")), "url": str(a.get("url", "")), "size": int(a.get("size") or 0)}
+              for a in data.get("assets") or [] if isinstance(a, dict)]
+    return {
+        "current": VERSION,
+        "latest": ".".join(map(str, latest)),
+        "tag": tag,
+        "newer": latest > parse_version(VERSION),
+        "notes": str(data.get("body") or "")[:4000],
+        "url": str(data.get("html_url") or ""),
+        "assets": assets,
+        "method": update_method(),
+    }
+
+
+def update_method() -> str:
+    root = os.path.dirname(app_dir())
+    if os.path.isdir(os.path.join(root, ".git")):
+        return "git"
+    return "windows" if IS_WINDOWS else "linux"
+
+
+def update_install(info: dict | None = None) -> str:
+    """Apply the latest release. Returns a short message. Raises UpdateError."""
+    info = info or update_check()
+    method = info["method"]
+    if method == "git":
+        root = os.path.dirname(app_dir())
+        dirty = subprocess.run(["git", "-C", root, "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True)
+        if dirty.stdout.strip():
+            raise UpdateError(f"{root} has local changes; commit or stash them first")
+        out = subprocess.run(["git", "-C", root, "pull", "--ff-only"], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise UpdateError("git pull failed: " + (out.stderr or out.stdout).strip()[:300])
+        return "updated with git pull"
+    if not info["newer"]:
+        return "already up to date"
+
+    import tempfile
+    if method == "windows":
+        asset = next((a for a in info["assets"] if re.fullmatch(r"W_Manager-Setup-[\d.]+\.exe", a["name"])), None)
+        if not asset or not asset["url"].startswith(f"https://api.github.com/repos/{REPO}/releases/assets/"):
+            raise UpdateError("the release has no Windows installer")
+        data = _http(asset["url"], "application/octet-stream", MAX_DOWNLOAD)
+        if not data.startswith(b"MZ"):
+            raise UpdateError("the download is not a Windows program")
+        path = os.path.join(tempfile.gettempdir(), asset["name"])
+        with open(path, "wb") as f:
+            f.write(data)
+        # The installer stops this copy, replaces the files and starts the new one.
+        spawn_detached([path, "/S"])
+        return f"installing {info['latest']}"
+
+    # linux/install.sh copy: fetch the tagged source and run its installer.
+    import tarfile
+    data = _http(f"https://api.github.com/repos/{REPO}/tarball/{info['tag']}", "application/vnd.github+json",
+                 MAX_DOWNLOAD)
+    work = tempfile.mkdtemp(prefix="w-manager-update-")
+    archive = os.path.join(work, "source.tar.gz")
+    with open(archive, "wb") as f:
+        f.write(data)
+    src = os.path.join(work, "src")
+    os.makedirs(src)
+    with tarfile.open(archive) as tar:
+        try:
+            tar.extractall(src, filter="data")
+        except TypeError:  # Python < 3.12 has no filter; reject unsafe members ourselves
+            for m in tar.getmembers():
+                target = os.path.realpath(os.path.join(src, m.name))
+                if not target.startswith(os.path.realpath(src) + os.sep) or m.issym() or m.islnk() or m.isdev():
+                    raise UpdateError("unsafe file in the downloaded archive")
+            tar.extractall(src)
+    tops = os.listdir(src)
+    installer = os.path.join(src, tops[0], "linux", "install.sh") if len(tops) == 1 else ""
+    if not os.path.isfile(installer):
+        raise UpdateError("the downloaded source has no linux/install.sh")
+    out = subprocess.run(["bash", installer], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise UpdateError("install.sh failed: " + (out.stderr or out.stdout).strip()[-400:])
+    return f"updated to {info['latest']}"
 
 
 # ---------------------------------------------------------------- CLI
 
-USAGE = """usage: arch-d-wmanager <command>
+USAGE = """usage: w-manager <command>
 
   move left|right|up|down     move the active window to the next zone that way
   zone <n>                    move the active window to zone n
@@ -942,11 +1272,17 @@ USAGE = """usage: arch-d-wmanager <command>
   layout next | prev
   layout add <name> <spec>    e.g. layout add "Code" "cols 65 35"
   layout remove <id>
-  status --json               active layout and all layouts, for the bar widget
+  status --json               active layout, layouts and options, for the UIs
   config                      print the layouts file path
-  daemon                      (Windows) listen for the hotkeys
+  set gap <px|auto> | set notify on|off
+  key <name> <combo>          (Windows) change a hotkey, e.g. key fullscreen alt+enter
+  autostart on|off|status     start with the system (Windows: keys + tray; Linux: tray)
+  settings                    open the settings window
+  tray [--autostart]          (Linux without Omarchy) tray icon
+  update check [--json] | update install
+  token set <token> | token clear | token status   GitHub token for updates
+  daemon                      (Windows) hotkeys and tray icon
   stop                        (Windows) stop the running daemon
-  startup on|off              (Windows) start the daemon at login
 
 specs: cols 60 40 | rows 50 50 | grid 3x2 | main 60 3 | main-right 65 2
 """
@@ -968,15 +1304,86 @@ def run_action(argv):
         return
     if cmd == "daemon":
         return run_daemon()
-    if cmd == "startup":
-        return install_startup((args or ["on"])[0] != "off")
+    if cmd in ("autostart", "startup"):
+        sub = (args or ["status"])[0]
+        if sub in ("on", "off"):
+            autostart_set(sub == "on")
+        print("on" if autostart_get() else "off")
+        return
     if cmd == "stop":
         print("stopped" if stop_daemon() else "not running")
         return
+    if cmd == "set":
+        if len(args) != 2 or args[0] not in ("gap", "notify", "tray"):
+            raise SystemExit("w-manager: set gap <px|auto> | set notify on|off | set tray on|off")
+        try:
+            value = args[1] if args[0] == "gap" else args[1] in ("on", "true", "1", "yes")
+            set_option(args[0], value)
+        except ValueError as e:
+            raise SystemExit(f"w-manager: {e}")
+        return
+    if cmd == "key":
+        if len(args) not in (1, 2):
+            raise SystemExit("w-manager: key <name> <combo>   (empty combo turns it off)")
+        try:
+            set_key(args[0], args[1] if len(args) == 2 else "")
+        except ValueError as e:
+            raise SystemExit(f"w-manager: {e}")
+        return
+    if cmd == "token":
+        sub = (args or ["status"])[0]
+        if sub == "set" and len(args) == 2:
+            try:
+                token_set(args[1])
+            except ValueError as e:
+                raise SystemExit(f"w-manager: {e}")
+        elif sub == "clear":
+            token_set("")
+        print(token_source() or "none")
+        return
+    if cmd == "update":
+        sub = (args or ["check"])[0]
+        try:
+            if sub == "check":
+                info = update_check()
+                if "--json" in args:
+                    print(json.dumps(info, ensure_ascii=False))
+                else:
+                    print(f"{info['current']} installed, {info['latest']} latest"
+                          + (" — update available" if info["newer"] else " — up to date"))
+            elif sub == "install":
+                print(update_install())
+            else:
+                raise SystemExit("w-manager: update check | update install")
+        except UpdateError as e:
+            if "--json" in args:
+                print(json.dumps({"error": str(e)}))
+                raise SystemExit(1)
+            raise SystemExit(f"w-manager: {e}")
+        return
+    if cmd == "settings":
+        if IS_WINDOWS:
+            import wm_windows
+            return wm_windows.run_settings()
+        if is_omarchy_plugin() and "--gtk" not in args:
+            # On Omarchy the settings are the bar widget's panel.
+            subprocess.run(["omarchy-shell", "shell", "toggle", "yuki.w-manager"])
+            return
+        import wm_linux
+        return wm_linux.run_settings()
+    if cmd == "tray":
+        if IS_WINDOWS:
+            raise SystemExit("w-manager: on Windows the tray icon is part of `w-manager daemon`")
+        if "--autostart" in args and not cfg.get("tray", True):
+            return
+        import wm_linux
+        return wm_linux.run_tray()
 
     if cmd == "status":
         active = active_layout(cfg, st)["id"]
-        print(json.dumps({"active": active, "layouts": cfg["layouts"]}, ensure_ascii=False))
+        print(json.dumps({"active": active, "layouts": cfg["layouts"], "version": VERSION,
+                          "gap": cfg.get("gap"), "notify": bool(cfg.get("notify", True)),
+                          "keys": cfg.get("keys")}, ensure_ascii=False))
         return
 
     if cmd == "layout":
@@ -993,7 +1400,7 @@ def run_action(argv):
         if sub in ("set", "next", "prev"):
             if sub == "set":
                 if len(args) < 2:
-                    raise SystemExit("arch-d-wmanager: layout set <id>")
+                    raise SystemExit("w-manager: layout set <id>")
                 set_layout(cfg, st, args[1])
             else:
                 step_layout(cfg, st, 1 if sub == "next" else -1)
@@ -1007,12 +1414,12 @@ def run_action(argv):
             return
         if sub == "add":
             if len(args) < 3:
-                raise SystemExit('arch-d-wmanager: layout add <name> <spec>   e.g. layout add "Code" "cols 65 35"')
+                raise SystemExit('w-manager: layout add <name> <spec>   e.g. layout add "Code" "cols 65 35"')
             name, spec = args[1][:60], " ".join(args[2:])
             try:
                 parse_spec(spec)
             except (ValueError, IndexError) as e:
-                raise SystemExit(f"arch-d-wmanager: {e}")
+                raise SystemExit(f"w-manager: {e}")
             lid = slugify(name)
 
             def add(raw):
@@ -1020,21 +1427,21 @@ def run_action(argv):
                 raw["layouts"].append({"id": lid, "name": name, "spec": spec})
 
             edit_layouts(add)
-            print(f"arch-d-wmanager: added layout '{lid}'")
+            print(f"w-manager: added layout '{lid}'")
             return
         if sub == "remove":
             if len(args) < 2:
-                raise SystemExit("arch-d-wmanager: layout remove <id>")
+                raise SystemExit("w-manager: layout remove <id>")
             lid = args[1]
             edit_layouts(lambda raw: raw.__setitem__(
                 "layouts", [l for l in raw["layouts"] if slugify(str(l.get("id") or l.get("name", ""))) != lid]))
             return
-        raise SystemExit(f"arch-d-wmanager: unknown layout command '{sub}'")
+        raise SystemExit(f"w-manager: unknown layout command '{sub}'")
 
     be = backend()
     if cmd == "move":
         if not args or args[0] not in ("left", "right", "up", "down"):
-            raise SystemExit("arch-d-wmanager: move left|right|up|down")
+            raise SystemExit("w-manager: move left|right|up|down")
         act_move(be, cfg, st, args[0])
     elif cmd == "zone":
         act_zone(be, cfg, st, int(args[0]) if args and args[0].isdigit() else 0)
@@ -1057,7 +1464,7 @@ def run_action(argv):
     elif cmd == "unminimize":
         be.unminimize(st)
     else:
-        raise SystemExit(f"arch-d-wmanager: unknown command '{cmd}'\n\n{USAGE}")
+        raise SystemExit(f"w-manager: unknown command '{cmd}'\n\n{USAGE}")
 
     # Forget remembered sizes of windows that are long gone.
     if len(st["saved"]) > 200:
@@ -1066,10 +1473,15 @@ def run_action(argv):
 
 
 def main():
+    # The UI modules `import w_manager`; let them share this module.
+    sys.modules.setdefault("w_manager", sys.modules[__name__])
+    if app_dir() not in sys.path:
+        sys.path.insert(0, app_dir())
+    migrate_old_dirs()
     try:
         run_action(sys.argv[1:])
     except subprocess.CalledProcessError as e:
-        raise SystemExit(f"arch-d-wmanager: {' '.join(e.cmd)} failed")
+        raise SystemExit(f"w-manager: {' '.join(e.cmd)} failed")
 
 
 if __name__ == "__main__":

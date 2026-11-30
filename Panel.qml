@@ -5,30 +5,39 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Bar widget for Arch_D W_manager (CLI in bin/), the zone window manager helper.
+// Bar widget for W_Manager (CLI in bin/), the zone window manager helper.
+// It sits in the bar's tray and its panel is the settings: layouts, the
+// shortcuts, and updates from GitHub (a git pull of this folder).
 //
-// The keys live in Hyprland (~/.config/hypr/bindings.lua) and call the arch-d-wmanager
+// The keys live in Hyprland (~/.config/hypr/bindings.lua) and call the w-manager
 // CLI; this widget only shows the active layout and is a quicker way to pick
 // one, arrange the windows, or add a layout. Everything goes through the CLI,
 // so the layouts file stays the same one the Windows version reads:
-//   ~/.config/arch-d-wmanager/layouts.json   layouts and keys
-//   ~/.local/state/arch-d-wmanager/state.json  active layout
+//   ~/.config/w-manager/layouts.json   layouts and keys
+//   ~/.local/state/w-manager/state.json  active layout
 // Both are watched, so a change from the keyboard or an editor shows up here.
 Panel {
   id: root
-  moduleName: "yuki.arch-d-wmanager"
-  ipcTarget: "yuki.arch-d-wmanager"
+  moduleName: "yuki.w-manager"
+  ipcTarget: "yuki.w-manager"
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   readonly property string home: Quickshell.env("HOME") || ""
-  readonly property string cli: home + "/.local/bin/arch-d-wmanager"
-  readonly property string configFile: home + "/.config/arch-d-wmanager/layouts.json"
-  readonly property string stateFile: home + "/.local/state/arch-d-wmanager/state.json"
+  // The program in this folder, so the widget works without ~/.local/bin.
+  readonly property string script: String(Qt.resolvedUrl("bin/w_manager.py")).replace(/^file:\/\//, "")
+  readonly property var cli: ["python3", script]
+  readonly property string configFile: home + "/.config/w-manager/layouts.json"
+  readonly property string stateFile: home + "/.local/state/w-manager/state.json"
 
   property var layouts: []
   property string activeId: ""
   property string error: ""
+  property string version: ""
+  // "", checking, available, current, installing, done, failed
+  property string updateState: ""
+  property string latestVersion: ""
+  property string updateMessage: ""
   property int cursorIndex: 0
   property bool cursorActive: false
 
@@ -60,7 +69,7 @@ Panel {
 
   function run(args) {
     root.error = ""
-    actionProc.command = [root.cli].concat(args)
+    actionProc.command = root.cli.concat(args)
     actionProc.running = true
   }
 
@@ -83,7 +92,7 @@ Panel {
 
   Process {
     id: statusProc
-    command: [root.cli, "status"]
+    command: root.cli.concat(["status"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -91,6 +100,7 @@ Panel {
           var data = JSON.parse(String(text || "").slice(0, 200000))
           root.layouts = root.cleanLayouts(data.layouts)
           root.activeId = typeof data.active === "string" ? data.active : ""
+          if (typeof data.version === "string" && /^\d+\.\d+\.\d+$/.test(data.version)) root.version = data.version
         } catch (e) {}
       }
     }
@@ -108,6 +118,69 @@ Panel {
   }
 
   Process { id: editorProc }
+
+  function checkUpdates() {
+    if (updateCheckProc.running || updateInstallProc.running) return
+    root.updateState = "checking"
+    root.updateMessage = ""
+    updateCheckProc.running = true
+  }
+
+  function installUpdate() {
+    if (updateInstallProc.running) return
+    root.updateState = "installing"
+    updateInstallProc.running = true
+  }
+
+  Process {
+    id: updateCheckProc
+    command: root.cli.concat(["update", "check", "--json"])
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var info = JSON.parse(String(text || "").slice(0, 100000))
+          if (typeof info.error === "string") {
+            root.updateState = "failed"
+            root.updateMessage = info.error.slice(0, 300)
+          } else {
+            root.latestVersion = /^\d+\.\d+\.\d+$/.test(String(info.latest)) ? String(info.latest) : ""
+            root.updateState = info.newer === true ? "available" : "current"
+          }
+        } catch (e) {
+          root.updateState = "failed"
+          root.updateMessage = strings.t("update.error")
+        }
+      }
+    }
+  }
+
+  Process {
+    id: updateInstallProc
+    command: root.cli.concat(["update", "install"])
+    stderr: StdioCollector { id: updateErr; waitForEnd: true }
+    onExited: function(code) {
+      if (code === 0) {
+        root.updateState = "done"
+        root.refresh()
+      } else {
+        root.updateState = "failed"
+        root.updateMessage = String(updateErr.text || "").replace(/^w-manager: /, "").trim().slice(0, 300)
+      }
+    }
+  }
+
+  function updateText() {
+    switch (root.updateState) {
+    case "checking": return strings.t("update.checking")
+    case "available": return strings.t("update.available").arg(root.latestVersion)
+    case "current": return strings.t("update.current")
+    case "installing": return strings.t("update.installing")
+    case "done": return strings.t("update.done")
+    case "failed": return root.updateMessage || strings.t("update.error")
+    }
+    return strings.t("update.source")
+  }
 
   Timer { id: refreshAgain; interval: 150; onTriggered: root.refresh() }
 
@@ -214,7 +287,7 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.activeLayout ? root.activeLayout.name : "Arch_D W_manager"
+              text: root.activeLayout ? root.activeLayout.name : "W_Manager"
               color: root.bar.foreground
               font.family: root.bar.fontFamily
               font.pixelSize: Style.font.title
@@ -432,6 +505,80 @@ Panel {
             opacity: 0.55
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.caption
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
+
+        // ---------- Updates ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+
+          Item {
+            width: parent.width
+            implicitHeight: updatesHeader.implicitHeight
+
+            PanelSectionHeader {
+              id: updatesHeader
+              anchors.left: parent.left
+              text: strings.t("section.updates")
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+            }
+
+            Text {
+              anchors.right: parent.right
+              anchors.verticalCenter: updatesHeader.verticalCenter
+              textFormat: Text.PlainText
+              text: root.version !== "" ? "v" + root.version : ""
+              color: root.bar.foreground
+              opacity: 0.6
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: root.updateText()
+            wrapMode: Text.Wrap
+            color: root.updateState === "failed" ? Commons.Color.urgent : root.bar.foreground
+            opacity: root.updateState === "failed" ? 1 : 0.7
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+            readonly property real cellWidth: (width - spacing) / 2
+
+            Button {
+              width: parent.cellWidth
+              iconText: "󰑐"
+              text: strings.t("update.check")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              enabled: root.updateState !== "checking" && root.updateState !== "installing"
+              onClicked: root.checkUpdates()
+            }
+
+            Button {
+              width: parent.cellWidth
+              iconText: "󰚰"
+              text: strings.t("update.install")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              active: root.updateState === "available"
+              enabled: root.updateState === "available"
+              onClicked: root.installUpdate()
+            }
           }
         }
 

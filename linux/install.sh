@@ -1,12 +1,14 @@
 #!/bin/bash
-# Arch_D W_manager — install on Arch (or any Linux) running Hyprland configured
-# with hyprland.conf. Per user, no root:
+# W_Manager — install on Arch (or any Linux) running Hyprland configured with
+# hyprland.conf. Per user, no root:
 #
-#   ~/.local/bin/arch-d-wmanager             the program
-#   ~/.config/hypr/arch-d-wmanager.conf      the keys, sourced from hyprland.conf
-#   ~/.config/arch-d-wmanager/layouts.json   the layouts (kept on uninstall)
+#   ~/.local/share/w-manager/                 the program (bin/*.py)
+#   ~/.local/bin/w-manager                    command, links to the program
+#   ~/.config/hypr/w-manager.conf             the keys + tray autostart, sourced from hyprland.conf
+#   ~/.local/share/applications/w-manager.desktop   "W_Manager settings" in the app launcher
+#   ~/.config/w-manager/layouts.json          the layouts (kept on uninstall)
 #
-# Usage: linux/install.sh            install or update
+# Usage: linux/install.sh            install or update (also used by the in-app updater)
 #        linux/install.sh --uninstall
 #
 # On Omarchy (hyprland.lua) use the repository as the bar plugin instead; see README.
@@ -15,20 +17,31 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+hypr_dir="$config_home/hypr"
 hypr_conf="$hypr_dir/hyprland.conf"
-keys_conf="$hypr_dir/arch-d-wmanager.conf"
-bin="$HOME/.local/bin/arch-d-wmanager"
-source_line="source = ~/.config/hypr/arch-d-wmanager.conf"
-marker="# Arch_D W_manager"
+keys_conf="$hypr_dir/w-manager.conf"
+app="$data_home/w-manager"
+bin="$HOME/.local/bin/w-manager"
+desktop="$data_home/applications/w-manager.desktop"
+source_line="source = ~/.config/hypr/w-manager.conf"
+marker="# W_Manager"
+
+# Names used before 2.0.0 (Arch_D W_manager).
+old_bin="$HOME/.local/bin/arch-d-wmanager"
+old_keys_conf="$hypr_dir/arch-d-wmanager.conf"
+old_source_line="source = ~/.config/hypr/arch-d-wmanager.conf"
+old_marker="# Arch_D W_manager"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
+hyprland_running() { [[ -z ${W_MANAGER_NO_RELOAD:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; }
+
 reload_hyprland() {
-  [[ -n ${ARCH_D_WMANAGER_NO_RELOAD:-} ]] && return 0
-  [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || return 0
+  hyprland_running || return 0
   hyprctl reload >/dev/null
   local errors
   errors=$(hyprctl configerrors 2>/dev/null | grep -v '^\s*$' || true)
@@ -40,18 +53,42 @@ reload_hyprland() {
   fi
 }
 
+stop_tray() {
+  [[ -n ${W_MANAGER_NO_RELOAD:-} ]] && return 0
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -f "(w_manager\.py|/w-manager) tray( |$)" || true); do
+    [[ $pid != "$$" ]] && kill "$pid" 2>/dev/null || true
+  done
+}
+
 backup() { cp -- "$1" "$1.bak.$(date +%s)"; }
 
+# Remove the given exact lines from hyprland.conf, keeping a backup.
+drop_lines() {
+  [[ -f $hypr_conf ]] || return 0
+  local line found=0
+  for line in "$@"; do grep -qxF -- "$line" "$hypr_conf" && found=1; done
+  ((found)) || return 0
+  backup "$hypr_conf"
+  local args=()
+  for line in "$@"; do args+=(-e "$line"); done
+  grep -vxF "${args[@]}" "$hypr_conf" > "$hypr_conf.tmp" || true
+  cat "$hypr_conf.tmp" > "$hypr_conf" && rm -f "$hypr_conf.tmp"
+}
+
+remove_old_names() {
+  rm -f -- "$old_bin" "$old_keys_conf"
+  drop_lines "$old_source_line" "$old_marker"
+}
+
 uninstall() {
-  rm -f -- "$bin" "$keys_conf"
-  if [[ -f $hypr_conf ]] && grep -qxF "$source_line" "$hypr_conf"; then
-    backup "$hypr_conf"
-    # Drop our two lines (marker + source), leave everything else as it is.
-    grep -vxF -e "$source_line" -e "$marker" "$hypr_conf" > "$hypr_conf.tmp"
-    cat "$hypr_conf.tmp" > "$hypr_conf" && rm -f "$hypr_conf.tmp"
-  fi
+  stop_tray
+  rm -f -- "$bin" "$keys_conf" "$desktop"
+  rm -rf -- "$app"
+  drop_lines "$source_line" "$marker"
+  remove_old_names
   reload_hyprland
-  say "Arch_D W_manager removed. Your layouts stay in ~/.config/arch-d-wmanager/."
+  say "W_Manager removed. Your layouts stay in ~/.config/w-manager/."
 }
 
 if [[ ${1:-} == "--uninstall" ]]; then
@@ -63,21 +100,48 @@ fi
 # ---- checks
 command -v python3 >/dev/null || die "python3 is missing: sudo pacman -S python"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python 3.8 or newer is needed"
-command -v hyprctl >/dev/null || die "hyprctl is missing: Arch_D W_manager needs Hyprland (sudo pacman -S hyprland)"
+command -v hyprctl >/dev/null || die "hyprctl is missing: W_Manager needs Hyprland (sudo pacman -S hyprland)"
+gui=1
+python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null || {
+  gui=0
+  warn "PyGObject or GTK 4 is missing, so there is no tray icon or settings window yet (the keys work):"
+  warn "  sudo pacman -S python-gobject gtk4"
+}
 command -v notify-send >/dev/null || warn "notify-send is missing; layout changes will not show a notification (sudo pacman -S libnotify)"
 
 if [[ ! -f $hypr_conf ]]; then
   if [[ -f $hypr_dir/hyprland.lua ]]; then
-    die "This Hyprland is configured in Lua ($hypr_dir/hyprland.lua). On Omarchy, use the repository as the bar plugin (see README); otherwise add the keys from linux/arch-d-wmanager.conf to your Lua config by hand."
+    die "This Hyprland is configured in Lua ($hypr_dir/hyprland.lua). On Omarchy, use the repository as the bar plugin (see README); otherwise add the keys from linux/w-manager.conf to your Lua config by hand."
   fi
   die "No $hypr_conf found. Start Hyprland once so it creates one, then run this again."
 fi
 
 # ---- install
-install -Dm755 "$repo/bin/arch-d-wmanager.py" "$bin"
-install -Dm644 "$here/arch-d-wmanager.conf" "$keys_conf"
-say "Installed $bin"
+stop_tray
+remove_old_names
+rm -rf -- "$app"
+mkdir -p "$app" "$(dirname "$bin")"
+install -m644 "$repo"/bin/*.py "$app"/
+chmod 755 "$app/w_manager.py"
+install -m644 "$repo/LICENSE" "$repo/README.md" "$app"/
+ln -sfn "$app/w_manager.py" "$bin"
+install -Dm644 "$here/w-manager.conf" "$keys_conf"
+say "Installed $app (command: $bin)"
 say "Installed $keys_conf"
+
+mkdir -p "$(dirname "$desktop")"
+cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=W_Manager settings
+Comment=Window zone layouts, keys and updates
+Exec=$bin settings --gtk
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;Utility;
+StartupWMClass=io.github.eudunitrwe.WManager
+EOF
+say "Added \"W_Manager settings\" to the app launcher"
 
 if grep -qxF "$source_line" "$hypr_conf"; then
   say "hyprland.conf already sources the keys."
@@ -95,20 +159,26 @@ if [[ -n $conflicts ]]; then
   printf '%s\n' "$conflicts" >&2
 fi
 
-# Creates layouts.json with the default layouts, leaves an existing one alone.
+# Moves 1.x settings over and creates layouts.json with the defaults if needed.
 layouts=$("$bin" config)
 say "Layouts: $layouts"
 
 reload_hyprland
 
+# exec-once only runs when Hyprland starts, so start the tray icon now.
+if ((gui)) && hyprland_running; then
+  setsid -f "$bin" tray --autostart >/dev/null 2>&1 < /dev/null || true
+  say "Tray icon started."
+fi
+
 cat <<EOF
 
 Keys: Alt+arrows zones, Alt+F full screen, Alt+Q close, Alt+M / Alt+Shift+M
 minimize / bring back, Alt+L / Alt+Shift+L layouts, Alt+A arrange,
-Alt+Shift+1..9 zone N. Add layouts with:
-  arch-d-wmanager layout add "Code" "cols 65 35"
+Alt+Shift+1..9 zone N. Click the tray icon (or "W_Manager settings" in the
+launcher) for layouts, options and updates.
 EOF
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
-  *) warn "~/.local/bin is not on your PATH, so type ~/.local/bin/arch-d-wmanager in a terminal (the keys work either way)." ;;
+  *) warn "~/.local/bin is not on your PATH, so type ~/.local/bin/w-manager in a terminal (the keys work either way)." ;;
 esac
