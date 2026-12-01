@@ -12,10 +12,18 @@ with Hyprland (`hyprland.conf`) and on Windows. A tray icon opens the settings
 | Alt + L / Alt + Shift + L | next / previous layout |
 | Alt + A | arrange every window into the zones |
 | Alt + F (Linux), Alt + Enter (Windows) | full screen on / off (press again to leave) |
+| Alt + R | back to the window's normal size (the size and place it had before W_Manager moved it; a window that was tiled floats in the middle of the screen). Auto arrange then leaves it alone until it goes into a zone again |
 | Alt + Q | close the window |
 | Alt + M / Alt + Shift + M | minimize / bring back the last minimized window |
 
 From a terminal: `w-manager monitor left|right|up|down|next|prev`.
+`w-manager restore` does Alt + R; `w-manager restore all` (the *Normal size*
+button in the settings) does it for every window of the workspace.
+
+The settings show every key with the *Key binds* button (the keyboard button on
+Omarchy and plain Arch, *⌨ Key binds* on Windows, or *Key binds…* in the tray
+menu). The settings window is compact enough for a 1280×720 screen and scrolls
+when there is more than fits.
 
 ## Auto arrange
 

@@ -17,6 +17,9 @@ Default keys (Linux: bound in Hyprland; Windows: `w-manager daemon`):
                           below restores the window)
   Alt+F (Linux)           full screen on / off
   Alt+Enter (Windows)
+  Alt+R                   back to its normal size (the one it had before
+                          W_Manager moved it); auto arrange leaves it alone
+                          until it is moved to a zone again
   Alt+Q                   close the window
   Alt+M                   minimize the window
   Alt+Shift+M             bring back the last minimized window
@@ -42,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -58,6 +61,7 @@ DEFAULT_CONFIG = {
         "down": "alt+down",
         "fullscreen": "alt+enter",  # Windows only; Linux binds Alt+F in Hyprland
         "close": "alt+q",
+        "restore": "alt+r",
         "minimize": "alt+m",
         "unminimize": "alt+shift+m",
         "next-layout": "alt+l",
@@ -300,6 +304,8 @@ def load_state():
     st.setdefault("minimized", [])
     if not isinstance(st.get("auto"), dict):
         st["auto"] = {}  # workspace -> {"order": [window ids], "layout": id}
+    if not isinstance(st.get("free"), list):
+        st["free"] = []  # windows put back to their normal size: auto arrange skips them
     return st
 
 
@@ -535,6 +541,22 @@ class Hyprland:
             self._float(win, False)
             self._focus_window(win)
 
+    def restore_normal(self, w, saved, shift=0):
+        """Alt+R: the size the window had before W_Manager moved it. A window
+        that was floating gets its old place back; one that was tiled (its
+        "size" was only its tile) floats in the middle of the screen at a
+        comfortable size, so the zones around it stay as they are."""
+        if saved and saved.get("floating"):
+            self.place(w, saved["rect"])
+            return
+        if not saved and not w.get("floating"):
+            return  # tiled and never touched: it already is as Hyprland made it
+        ax, ay, aw, ah = self.work_area(w)
+        width, height = round(aw * 0.6), round(ah * 0.7)
+        step = 32 * (shift % 6)  # several at once: a cascade, not a pile
+        self.place(w, (ax + (aw - width) // 2 - 80 + step, ay + (ah - height) // 2 - 80 + step, width, height)
+                   if shift else (ax + (aw - width) // 2, ay + (ah - height) // 2, width, height))
+
     def close(self, w):
         win = f'address:{w["address"]}'
         self._dispatch(f'hl.dsp.window.close({{ window = "{win}" }})', f"closewindow {win}")
@@ -769,6 +791,10 @@ class Win32:
         if saved:
             self.place(w, saved["rect"])
 
+    def restore_normal(self, w, saved, shift=0):
+        self.restore(w, saved)
+        self.user32.SetForegroundWindow(self._hwnd(w))
+
     def close(self, w):
         self.user32.PostMessageW(self._hwnd(w), 0x0010, 0, 0)  # WM_CLOSE
 
@@ -947,13 +973,23 @@ def act_move(be, cfg, st, direction):
     if target is not None:
         snap_to(be, st, w, rects[target])
     elif direction == "up" and not maximized:
+        set_free(st, wid, False)
         st["saved"].setdefault(wid, be.remember(w))
         be.maximize(w, area, gap)
     elif direction == "down":
         be.restore(w, st["saved"].pop(wid, None))
 
 
+def set_free(st, wid, free: bool) -> None:
+    """A free window (put back to its normal size) is left alone by auto
+    arrange until it goes into a zone again."""
+    st["free"] = [x for x in st.get("free", []) if x != wid]
+    if free:
+        st["free"] = st["free"][-199:] + [wid]
+
+
 def snap_to(be, st, w, rect, focus=True):
+    set_free(st, be.window_id(w), False)
     be.leave_fullscreen(w, st)
     st["saved"].setdefault(be.window_id(w), be.remember(w))
     be.place(w, rect, focus)
@@ -1038,6 +1074,28 @@ def act_monitor(be, cfg, st, direction):
         auto_arrange(be, cfg, st, w, fresh={wid})
 
 
+def act_restore(be, cfg, st, everything=False):
+    """Put the active window (or every window of its workspace) back to the
+    size it had before W_Manager moved it."""
+    w = be.active()
+    if not w:
+        return
+    shift = 0
+    for c in (be.workspace_windows(w) if everything else [w]):
+        wid = be.window_id(c)
+        left = be.leave_fullscreen(c, st)
+        saved = st["saved"].pop(wid, None)
+        if left and not saved:
+            continue
+        auto_forget(st, wid)
+        set_free(st, wid, True)
+        if everything and not (saved and saved.get("floating")):
+            shift += 1
+        be.restore_normal(c, saved, shift if everything else 0)
+    if everything:
+        be.focus(w)
+
+
 def act_zone(be, cfg, st, n):
     w = be.active()
     if not w:
@@ -1098,10 +1156,11 @@ def auto_arrange(be, cfg, st, ref, fresh=()) -> None:
     entry = st["auto"].setdefault(key, {"order": [], "layout": ""})
     known = {wid for e in st["auto"].values() for wid in e.get("order", [])}
     exclude = {x.lower() for x in cfg["auto"]["exclude"]}
+    free = set(st.get("free", []))
     windows = []
     for c in be.workspace_windows(ref):
         wid = be.window_id(c)
-        if be.is_fullscreen(c, st) or be.app_name(c).lower() in exclude:
+        if wid in free or be.is_fullscreen(c, st) or be.app_name(c).lower() in exclude:
             continue
         if wid in fresh or wid in known or wid in st["saved"] or be.is_tiled(c):
             windows.append(c)
@@ -1155,6 +1214,8 @@ def act_auto_now(be, cfg, st):
     if not w:
         return
     windows = be.workspace_windows(w)
+    for c in windows:
+        set_free(st, be.window_id(c), False)
     auto_arrange(be, cfg, st, w, fresh={be.window_id(c) for c in windows
                                         if not be.is_fullscreen(c, st)})
 
@@ -1249,7 +1310,10 @@ def run_watch():
                     # Hyprland reuses addresses: a new window must not inherit
                     # what was remembered about a closed one.
                     gone = event == "closewindow" and (st["saved"].pop(addr, None) is not None
-                                                       or st.get("fullscreen", {}).pop(addr, None) is not None)
+                                                       or st.get("fullscreen", {}).pop(addr, None) is not None
+                                                       or addr in st["free"])
+                    if event == "closewindow":
+                        set_free(st, addr, False)
                     if old is not None or gone:
                         save_state(st)
                         if load_config()["auto"]["on_close"]:
@@ -1401,7 +1465,7 @@ def run_daemon():
     cfg = load_config()
     keys = cfg["keys"]
     actions = {}
-    names = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
+    names = ["left", "right", "up", "down", "fullscreen", "close", "restore", "minimize", "unminimize",
              "next-layout", "prev-layout", "arrange", "monitor-left", "monitor-right"]
     bindings = [(name, keys.get(name)) for name in names if keys.get(name)]
     zone_mod = keys.get("zones")
@@ -1516,6 +1580,7 @@ def run_daemon():
             if not user32.IsWindow(wintypes.HWND(int(wid))):  # handles are reused
                 st["saved"].pop(wid, None)
                 st.setdefault("fullscreen", {}).pop(wid, None)
+                set_free(st, wid, False)
             if key and cfg["auto"]["on_close"]:
                 refs.setdefault(key, be.workspace_ref(key))
         for wid in new:
@@ -1616,7 +1681,7 @@ def set_option(key: str, value) -> None:
     edit_layouts(lambda raw: raw.__setitem__(key, value))
 
 
-KEY_NAMES = ["left", "right", "up", "down", "fullscreen", "close", "minimize", "unminimize",
+KEY_NAMES = ["left", "right", "up", "down", "fullscreen", "close", "restore", "minimize", "unminimize",
              "next-layout", "prev-layout", "arrange", "monitor-left", "monitor-right", "zones"]
 
 
@@ -1913,6 +1978,8 @@ USAGE = """usage: w-manager <command>
                               move the active window to another monitor (same zone)
   arrange                     put every window of the workspace into the zones
   fullscreen                  full screen on / off for the active window
+  restore [all]               the active window (or every window of the
+                              workspace) back to its normal size
   close | minimize | unminimize
   layout list [--json]        list layouts (* marks the active one)
   layout set <id>             choose the active layout
@@ -2138,12 +2205,15 @@ def run_action(argv):
         w = be.active()
         if w:
             be.toggle_fullscreen(w, st)
+    elif cmd == "restore":
+        act_restore(be, cfg, st, everything=bool(args) and args[0] == "all")
     elif cmd == "close":
         w = be.active()
         if w:
             be.close(w)
             st["saved"].pop(be.window_id(w), None)
             st.setdefault("fullscreen", {}).pop(be.window_id(w), None)
+            set_free(st, be.window_id(w), False)
     elif cmd == "minimize":
         w = be.active()
         if w:

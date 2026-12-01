@@ -54,5 +54,11 @@
   "auto.onclose.help": "The other windows fill the gap it leaves.",
   "auto.exclude": "Apps to leave alone (class, comma separated)",
   "auto.exclude.help": "Press Enter to save. Dialogs and windows that open floating are never moved.",
-  "key.monitor": "Move to the monitor on that side (same zone)"
+  "key.monitor": "Move to the monitor on that side (same zone)",
+  "action.restore": "Normal size",
+  "action.keys": "Key binds",
+  "action.back": "Back",
+  "keys.help": "Hyprland binds them in ~/.config/hypr/bindings.lua.",
+  "key.restore": "Back to its normal size (auto arrange then leaves it alone)",
+  "key.panel": "Open W_Manager"
 }

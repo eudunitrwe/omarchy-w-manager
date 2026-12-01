@@ -38,7 +38,7 @@ NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_SHOWTIP = 0x1, 0x2, 0x4, 0x80
 MF_STRING, MF_SEPARATOR, MF_CHECKED, MF_POPUP, MF_GRAYED = 0x0, 0x800, 0x8, 0x10, 0x1
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 
-CMD_SETTINGS, CMD_NEXT, CMD_ARRANGE, CMD_UPDATES, CMD_QUIT = 1, 2, 3, 4, 5
+CMD_SETTINGS, CMD_NEXT, CMD_ARRANGE, CMD_UPDATES, CMD_QUIT, CMD_KEYS = 1, 2, 3, 4, 5, 6
 CMD_LAYOUT_BASE = 100
 
 
@@ -157,6 +157,7 @@ class Tray:
             user32.AppendMenuW(sub, MF_STRING | (MF_CHECKED if lay["id"] == active else 0),
                                CMD_LAYOUT_BASE + i, lay["name"])
         user32.AppendMenuW(menu, MF_STRING, CMD_SETTINGS, "Settings…")
+        user32.AppendMenuW(menu, MF_STRING, CMD_KEYS, "Key binds…")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_POPUP, sub, "Layout")
         user32.AppendMenuW(menu, MF_STRING, CMD_NEXT, "Next layout\tAlt+L")
@@ -179,6 +180,8 @@ class Tray:
                 open_settings()
             elif cmd == CMD_UPDATES:
                 open_settings("updates")
+            elif cmd == CMD_KEYS:
+                open_settings("keys")
             elif cmd == CMD_NEXT:
                 core.run_action(["layout", "next"])
             elif cmd == CMD_ARRANGE:
@@ -232,7 +235,7 @@ class SettingsWindow:
     KEY_LABELS = [
         ("left", "Zone to the left"), ("right", "Zone to the right"), ("up", "Zone above / maximize"),
         ("down", "Zone below / restore"), ("fullscreen", "Full screen on / off"), ("close", "Close window"),
-        ("minimize", "Minimize"), ("unminimize", "Bring back minimized"), ("next-layout", "Next layout"),
+        ("restore", "Back to normal size"), ("minimize", "Minimize"), ("unminimize", "Bring back minimized"), ("next-layout", "Next layout"),
         ("prev-layout", "Previous layout"), ("arrange", "Arrange windows"),
         ("monitor-left", "Monitor to the left"), ("monitor-right", "Monitor to the right"), ("zones", "Zone N (modifiers + 1..9)"),
     ]
@@ -244,7 +247,10 @@ class SettingsWindow:
         self.tk, self.ttk = tk, ttk
         self.root = tk.Tk()
         self.root.title("W_Manager settings")
-        self.root.minsize(560, 460)
+        # Compact enough for a 1366x768 (or 1280x720) screen; every page scrolls.
+        self.root.minsize(480, 340)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.root.geometry(f"{min(600, sw - 40)}x{min(560, sh - 90)}")
         path = icon_file()
         if path:
             try:
@@ -254,17 +260,23 @@ class SettingsWindow:
         style = ttk.Style(self.root)
         if "vista" in style.theme_names():
             style.theme_use("vista")
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", padx=8, pady=(6, 0))
+        ttk.Label(top, text=f"W_Manager {core.VERSION}").pack(side="left")
+        ttk.Button(top, text="⌨ Key binds", command=lambda: self.nb.select(self.pages["keys"])).pack(side="right")
         self.nb = ttk.Notebook(self.root)
-        self.nb.pack(fill="both", expand=True, padx=10, pady=10)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=(4, 8))
         self.pages = {}
+        self.scrollers = {}
+        self.root.bind_all("<MouseWheel>", self._wheel)
         for name, title, build in (("layouts", "Layouts", self._layouts_page),
                                    ("auto", "Auto arrange", self._auto_page),
                                    ("general", "General", self._general_page),
                                    ("keys", "Keys", self._keys_page),
                                    ("updates", "Updates", self._updates_page)):
-            frame = ttk.Frame(self.nb, padding=12)
-            self.nb.add(frame, text=title)
-            self.pages[name] = frame
+            outer, frame = self._scrollable(self.nb)
+            self.nb.add(outer, text=title)
+            self.pages[name] = outer
             build(frame)
         if page in self.pages:
             self.nb.select(self.pages[page])
@@ -274,24 +286,67 @@ class SettingsWindow:
     def run(self):
         self.root.mainloop()
 
+    def _scrollable(self, parent):
+        """A page that scrolls when it is taller than the window: (page, inner frame)."""
+        tk, ttk = self.tk, self.ttk
+        outer = ttk.Frame(parent)
+        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=10)
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+        try:
+            canvas.configure(background=ttk.Style(self.root).lookup("TFrame", "background") or canvas["background"])
+        except tk.TclError:
+            pass
+        canvas.pack(side="left", fill="both", expand=True)
+
+        def fit(_e=None):
+            canvas.configure(scrollregion=(0, 0, inner.winfo_reqwidth(), inner.winfo_reqheight()))
+            # The page fills the window; it only gets taller than it.
+            canvas.itemconfigure(win, width=canvas.winfo_width(),
+                                 height=max(canvas.winfo_height(), inner.winfo_reqheight()))
+            if inner.winfo_reqheight() > canvas.winfo_height() + 1:
+                if not bar.winfo_ismapped():
+                    bar.pack(side="right", fill="y", before=canvas)
+            elif bar.winfo_ismapped():
+                bar.pack_forget()
+                canvas.yview_moveto(0)
+
+        inner.bind("<Configure>", fit)
+        canvas.bind("<Configure>", fit)
+
+        self.scrollers[str(outer)] = (canvas, bar)
+        return outer, inner
+
+    def _wheel(self, e):
+        """Mouse wheel anywhere on a page scrolls it (lists and text boxes scroll themselves)."""
+        cls = getattr(e.widget, "winfo_class", lambda: "")()
+        if cls in ("Listbox", "Text", "TCombobox", "TSpinbox"):
+            return
+        canvas, bar = self.scrollers.get(str(self.nb.select()), (None, None))
+        if canvas is not None and bar.winfo_ismapped():
+            canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+
     # -- layouts
     def _layouts_page(self, f):
         tk, ttk = self.tk, self.ttk
         f.columnconfigure(0, weight=1)
         f.rowconfigure(0, weight=1)
-        self.lay_list = tk.Listbox(f, activestyle="none", exportselection=False, height=10)
+        self.lay_list = tk.Listbox(f, activestyle="none", exportselection=False, height=7)
         self.lay_list.grid(row=0, column=0, sticky="nsew")
         self.lay_list.bind("<<ListboxSelect>>", lambda e: self._draw_preview())
         self.lay_list.bind("<Double-Button-1>", lambda e: self._activate())
-        self.preview = tk.Canvas(f, width=200, height=120, highlightthickness=0, background="#2b3139")
+        self.preview = tk.Canvas(f, width=170, height=100, highlightthickness=0, background="#2b3139")
         self.preview.grid(row=0, column=1, sticky="n", padx=(12, 0))
         btns = ttk.Frame(f)
         btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Button(btns, text="Use this layout", command=self._activate).pack(side="left")
         ttk.Button(btns, text="Remove", command=self._remove).pack(side="left", padx=6)
         ttk.Button(btns, text="Arrange windows now", command=lambda: self._run(["arrange"])).pack(side="left")
+        ttk.Button(btns, text="Normal size", command=self._restore_all).pack(side="left", padx=6)
         add = ttk.LabelFrame(f, text="New layout", padding=8)
-        add.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        add.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         add.columnconfigure(3, weight=1)
         ttk.Label(add, text="Name").grid(row=0, column=0, sticky="w")
         self.new_name = ttk.Entry(add, width=18)
@@ -398,7 +453,7 @@ class SettingsWindow:
             return
         self.auto_mode = tk.StringVar(value=auto["mode"])
         row = ttk.Frame(f)
-        row.pack(anchor="w", pady=(12, 6))
+        row.pack(anchor="w", pady=(8, 6))
         ttk.Radiobutton(row, text="By window count", value="count", variable=self.auto_mode,
                         command=lambda: self._auto_cli(["mode", "count"])).pack(side="left")
         ttk.Radiobutton(row, text="Always the active layout", value="active", variable=self.auto_mode,
@@ -442,8 +497,8 @@ class SettingsWindow:
         self.auto_close = tk.BooleanVar(value=auto["on_close"])
         ttk.Checkbutton(f, text="Rearrange when a window closes", variable=self.auto_close,
                         command=lambda: self._auto_cli(["on-close", "on" if self.auto_close.get() else "off"])
-                        ).pack(anchor="w", pady=(12, 0))
-        ttk.Label(f, text="Programs to leave alone (e.g. steam.exe, comma separated)").pack(anchor="w", pady=(12, 0))
+                        ).pack(anchor="w", pady=(8, 0))
+        ttk.Label(f, text="Programs to leave alone (e.g. steam.exe, comma separated)").pack(anchor="w", pady=(8, 0))
         row = ttk.Frame(f)
         row.pack(anchor="w", fill="x")
         entry = ttk.Entry(row, width=40)
@@ -475,7 +530,7 @@ class SettingsWindow:
         self.autostart = tk.BooleanVar(value=core.autostart_get())
         ttk.Checkbutton(f, text="Start W_Manager with Windows", variable=self.autostart,
                         command=lambda: core.autostart_set(self.autostart.get())).pack(anchor="w", pady=(14, 0))
-        ttk.Separator(f).pack(fill="x", pady=14)
+        ttk.Separator(f).pack(fill="x", pady=10)
         ttk.Label(f, text=f"Layouts file: {core.config_path()}").pack(anchor="w")
         row2 = ttk.Frame(f)
         row2.pack(anchor="w", pady=(8, 0))
@@ -497,6 +552,11 @@ class SettingsWindow:
         path = os.path.join(core.state_dir(), "daemon.log")
         if os.path.exists(path):
             os.startfile(path)
+
+    def _restore_all(self):
+        """Every window on the monitor of the window behind this one back to its normal size."""
+        self.root.iconify()  # so the active window is the one the user was in
+        self.root.after(250, lambda: (self._run(["restore", "all"]), self.root.deiconify()))
 
     # -- keys
     def _keys_page(self, f):

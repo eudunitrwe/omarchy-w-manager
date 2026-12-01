@@ -57,5 +57,11 @@
   "auto.onclose.help": "Celelalte ferestre umplu locul rămas liber.",
   "auto.exclude": "Aplicații de lăsat în pace (clasă, separate prin virgulă)",
   "auto.exclude.help": "Apasă Enter ca să salvezi. Dialogurile și ferestrele care se deschid plutitoare nu sunt mutate.",
-  "key.monitor": "Mută pe monitorul din partea aceea (aceeași zonă)"
+  "key.monitor": "Mută pe monitorul din partea aceea (aceeași zonă)",
+  "action.restore": "Mărime normală",
+  "action.keys": "Taste",
+  "action.back": "Înapoi",
+  "keys.help": "Hyprland le leagă în ~/.config/hypr/bindings.lua.",
+  "key.restore": "Înapoi la mărimea normală (auto aranjarea o lasă apoi în pace)",
+  "key.panel": "Deschide W_Manager"
 }

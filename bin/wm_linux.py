@@ -172,7 +172,7 @@ MENU_XML = """
 </node>
 """
 
-ID_SETTINGS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES, ID_QUIT = range(1, 9)
+ID_SETTINGS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES, ID_QUIT, ID_KEYS = range(1, 10)
 ID_LAYOUT_BASE = 100
 
 
@@ -277,19 +277,19 @@ class Tray:
             return {"label": GLib.Variant("s", lay["name"].replace("_", "__")),
                     "toggle-type": GLib.Variant("s", "radio"),
                     "toggle-state": GLib.Variant("i", 1 if lay["id"] == self.active["id"] else 0)}
-        labels = {ID_SETTINGS: "Settings…", ID_NEXT: "Next layout", ID_ARRANGE: "Arrange windows",
+        labels = {ID_SETTINGS: "Settings…", ID_KEYS: "Key binds…", ID_NEXT: "Next layout", ID_ARRANGE: "Arrange windows",
                   ID_UPDATES: "Check for updates…", ID_QUIT: "Quit tray icon"}
         return {"label": GLib.Variant("s", labels[item_id])}
 
     def _children(self, item_id):
         if item_id == 0:
-            return [ID_SETTINGS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES, ID_QUIT]
+            return [ID_SETTINGS, ID_KEYS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES, ID_QUIT]
         if item_id == ID_LAYOUTS:
             return [ID_LAYOUT_BASE + i for i in range(len(self.layouts))]
         return []
 
     def _valid(self, item_id):
-        return item_id in (0, ID_SETTINGS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES,
+        return item_id in (0, ID_SETTINGS, ID_KEYS, ID_SEP1, ID_LAYOUTS, ID_NEXT, ID_ARRANGE, ID_SEP2, ID_UPDATES,
                            ID_QUIT) or ID_LAYOUT_BASE <= item_id < ID_LAYOUT_BASE + len(self.layouts)
 
     def _node(self, item_id, depth):
@@ -334,6 +334,8 @@ class Tray:
             open_settings()
         elif item_id == ID_UPDATES:
             open_settings("updates")
+        elif item_id == ID_KEYS:
+            open_settings("keys")
         elif item_id == ID_NEXT:
             self._run(["layout", "next"])
         elif item_id == ID_ARRANGE:
@@ -408,10 +410,14 @@ def run_settings():
         # ---- window
         def build(self):
             win = Gtk.ApplicationWindow(application=self, title="W_Manager settings")
-            win.set_default_size(620, 560)
+            # Compact enough for a 1280x720 screen; every page scrolls.
+            win.set_default_size(580, 480)
             self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
             header = Gtk.HeaderBar()
             header.set_title_widget(Gtk.StackSwitcher(stack=self.stack))
+            keys_btn = Gtk.Button(icon_name="input-keyboard-symbolic", tooltip_text="Key binds")
+            keys_btn.connect("clicked", lambda b: self.stack.set_visible_child_name("keys"))
+            header.pack_end(keys_btn)
             win.set_titlebar(header)
             for name, title, build in (("layouts", "Layouts", self.layouts_page),
                                        ("auto", "Auto arrange", self.auto_page),
@@ -419,8 +425,8 @@ def run_settings():
                                        ("keys", "Keys", self.keys_page),
                                        ("updates", "Updates", self.updates_page)):
                 scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
-                              margin_start=18, margin_end=18)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12,
+                              margin_start=12, margin_end=12)
                 build(box)
                 scroller.set_child(box)
                 self.stack.add_titled(scroller, name, title)
@@ -459,9 +465,15 @@ def run_settings():
             frame.set_child(self.lay_list)
             box.append(frame)
 
-            arrange = Gtk.Button(label="Arrange windows now", halign=Gtk.Align.START)
+            row = Gtk.Box(spacing=8)
+            arrange = Gtk.Button(label="Arrange windows now")
             arrange.connect("clicked", lambda b: self.run_cli(["arrange"]))
-            box.append(arrange)
+            restore = Gtk.Button(label="Normal size",
+                                 tooltip_text="Every window of the workspace back to its normal size (Alt+R does one)")
+            restore.connect("clicked", lambda b: self.restore_all())
+            row.append(arrange)
+            row.append(restore)
+            box.append(row)
 
             box.append(self.label("New layout", "title-1"))
             row = Gtk.Box(spacing=8)
@@ -692,6 +704,10 @@ def run_settings():
         @staticmethod
         def open_path(path):
             Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(path).get_uri(), None)
+
+        def restore_all(self):
+            # Every window of the workspace this window is on.
+            self.run_cli(["restore", "all"])
 
         # ---- keys
         def keys_page(self, box):

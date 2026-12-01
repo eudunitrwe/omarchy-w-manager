@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -41,6 +42,8 @@ Panel {
   property string updateMessage: ""
   property int cursorIndex: 0
   property bool cursorActive: false
+  // The panel shows the key binds instead of the settings.
+  property bool showKeys: false
   // Auto arrange options (layouts.json "auto"), as `w-manager status` reports them.
   property var auto: ({ enabled: true, mode: "count", steps: ["halves", "halves", "thirds", "grid"], on_close: true, exclude: [] })
   property string fullName: "Maximized"
@@ -131,6 +134,11 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
+    if (root.showKeys) {
+      var flick = panel.loadedContent ? panel.loadedContent.scrollArea.contentItem : null
+      if (flick && dy !== 0) flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY + dy * Style.space(40)))
+      return
+    }
     if (layouts.length === 0) return
     if (!root.cursorActive) {
       root.cursorActive = true
@@ -273,6 +281,7 @@ Panel {
   onOpenedChanged: {
     if (!opened) return
     root.cursorActive = false
+    root.showKeys = false
     root.error = ""
     refresh()
   }
@@ -312,10 +321,12 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(380))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+    // Compact enough for a 1280x720 screen; anything taller scrolls.
+    contentWidth: panel.fittedContentWidth(Style.space(360))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(600))
 
     content: PanelKeyCatcher {
+      property alias scrollArea: scrollArea
       anchors.fill: parent
       implicitHeight: column.implicitHeight
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
@@ -323,24 +334,35 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
+      ScrollView {
+        id: scrollArea
+        anchors.fill: parent
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: column.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        Binding {
+          target: scrollArea.contentItem
+          property: "interactive"
+          value: column.implicitHeight > scrollArea.height
+        }
+
       Column {
         id: column
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        spacing: Style.space(14)
+        // Room for the scroll bar when there is one.
+        width: scrollArea.availableWidth - (column.implicitHeight > scrollArea.height ? Style.space(10) : 0)
+        spacing: Style.space(10)
 
         // ---------- Hero ----------
         Item {
           width: parent.width
-          implicitHeight: Style.space(48)
+          implicitHeight: Style.space(36)
 
           LayoutPreview {
             id: heroPreview
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(64)
-            height: Style.space(40)
+            width: Style.space(50)
+            height: Style.space(32)
             zones: root.activeZones
             color: root.bar.foreground
             fill: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
@@ -349,8 +371,9 @@ Panel {
 
           Column {
             anchors.left: heroPreview.right
-            anchors.leftMargin: Style.space(14)
-            anchors.right: parent.right
+            anchors.leftMargin: Style.space(10)
+            anchors.right: keysButton.left
+            anchors.rightMargin: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
 
@@ -377,6 +400,23 @@ Panel {
               elide: Text.ElideRight
             }
           }
+
+          Button {
+            id: keysButton
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: root.showKeys ? "󰁍" : "󰌌"
+            text: root.showKeys ? strings.t("action.back") : strings.t("action.keys")
+            fontSize: Style.font.bodySmall
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            bordered: true
+            active: root.showKeys
+            onClicked: {
+              root.showKeys = !root.showKeys
+              scrollArea.contentItem.contentY = 0
+            }
+          }
         }
 
         Text {
@@ -390,10 +430,16 @@ Panel {
           font.pixelSize: Style.font.bodySmall
         }
 
-        // ---------- Layouts ----------
+        // ---------- Settings (hidden while the key binds show) ----------
         Column {
           width: parent.width
           spacing: Style.space(10)
+          visible: !root.showKeys
+
+        // ---------- Layouts ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(6)
 
           PanelSectionHeader {
             text: strings.t("section.layouts")
@@ -404,8 +450,8 @@ Panel {
           Grid {
             id: grid
             width: parent.width
-            columns: 3
-            spacing: Style.space(8)
+            columns: 4
+            spacing: Style.space(6)
             readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
 
             Repeater {
@@ -417,7 +463,7 @@ Panel {
                 readonly property bool selected: modelData.id === root.activeId
                 readonly property bool hot: cardMouse.containsMouse || (root.cursorActive && root.cursorIndex === index)
                 width: grid.cellWidth
-                height: cardColumn.implicitHeight + Style.space(16)
+                height: cardColumn.implicitHeight + Style.space(10)
 
                 Rectangle {
                   anchors.fill: parent
@@ -434,12 +480,12 @@ Panel {
                 Column {
                   id: cardColumn
                   anchors.centerIn: parent
-                  width: parent.width - Style.space(16)
-                  spacing: Style.space(6)
+                  width: parent.width - Style.space(10)
+                  spacing: Style.space(4)
 
                   LayoutPreview {
                     width: parent.width
-                    height: Math.round(width * 0.56)
+                    height: Math.round(width * 0.5)
                     zones: card.modelData.zones
                     color: card.selected ? Commons.Color.accent : root.bar.foreground
                     stroke: 1.2
@@ -473,7 +519,7 @@ Panel {
           Row {
             width: parent.width
             spacing: Style.space(6)
-            readonly property real cellWidth: (width - spacing) / 2
+            readonly property real cellWidth: (width - spacing * 2 - editButton.width) / 2
 
             Button {
               width: parent.cellWidth
@@ -486,10 +532,22 @@ Panel {
               onClicked: { root.close(); root.run(["arrange"]) }
             }
 
+            // Every window of the workspace back to its normal size (Alt + R does one).
             Button {
               width: parent.cellWidth
+              iconText: "󰊓"
+              text: strings.t("action.restore")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              onClicked: { root.close(); root.run(["restore", "all"]) }
+            }
+
+            Button {
+              id: editButton
               iconText: "󰏫"
-              text: strings.t("action.edit")
+              tooltipText: strings.t("action.edit")
               fontSize: Style.font.bodySmall
               foreground: root.bar.foreground
               fontFamily: root.bar.fontFamily
@@ -509,7 +567,7 @@ Panel {
         Column {
           id: addSection
           width: parent.width
-          spacing: Style.space(8)
+          spacing: Style.space(6)
 
           function submit() {
             var name = nameField.text.trim()
@@ -584,7 +642,7 @@ Panel {
         Column {
           id: autoSection
           width: parent.width
-          spacing: Style.space(8)
+          spacing: Style.space(6)
 
           PanelSectionHeader {
             text: strings.t("section.auto")
@@ -604,7 +662,7 @@ Panel {
 
           Column {
             width: parent.width
-            spacing: Style.space(8)
+            spacing: Style.space(6)
             visible: root.auto.enabled
 
             ButtonGroup {
@@ -726,7 +784,7 @@ Panel {
         // ---------- Updates ----------
         Column {
           width: parent.width
-          spacing: Style.space(8)
+          spacing: Style.space(6)
 
           Item {
             width: parent.width
@@ -795,12 +853,13 @@ Panel {
           }
         }
 
-        PanelSeparator { foreground: root.bar.foreground }
+        }
 
-        // ---------- Shortcuts ----------
+        // ---------- Key binds (the hero's Key binds button) ----------
         Column {
           width: parent.width
-          spacing: Style.space(6)
+          spacing: Style.space(8)
+          visible: root.showKeys
 
           PanelSectionHeader {
             text: strings.t("section.keys")
@@ -813,32 +872,49 @@ Panel {
               ["Alt + ← → ↑ ↓", "key.move"],
               ["Alt + Shift + 1…9", "key.zone"],
               ["Alt + Shift + ← →", "key.monitor"],
+              ["Alt + R", "key.restore"],
               ["Alt + L / Shift", "key.layout"],
               ["Alt + A", "key.arrange"],
               ["Alt + F", "key.fullscreen"],
               ["Alt + Q", "key.close"],
-              ["Alt + M / Shift", "key.minimize"]
+              ["Alt + M / Shift", "key.minimize"],
+              ["Super + Alt + Z", "key.panel"]
             ]
             Item {
               required property var modelData
               width: parent.width
-              implicitHeight: Math.max(keyText.implicitHeight, descText.implicitHeight)
+              implicitHeight: Math.max(keyCap.implicitHeight, descText.implicitHeight)
 
-              Text {
-                id: keyText
-                width: Style.space(120)
-                textFormat: Text.PlainText
-                text: modelData[0]
-                color: root.bar.foreground
-                font.family: root.bar.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
+              Rectangle {
+                id: keyCap
+                implicitWidth: keyText.implicitWidth + Style.space(10)
+                implicitHeight: keyText.implicitHeight + Style.space(4)
+                width: implicitWidth
+                height: implicitHeight
+                radius: Style.space(4)
+                color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
+                border.width: Math.max(1, Style.normalBorderWidth)
+                border.color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.25)
+
+                Text {
+                  id: keyText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: modelData[0]
+                  color: root.bar.foreground
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
               }
 
               Text {
                 id: descText
-                anchors.left: keyText.right
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(132)
                 anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: Style.space(2)
                 textFormat: Text.PlainText
                 text: strings.t(modelData[1])
                 wrapMode: Text.Wrap
@@ -849,7 +925,19 @@ Panel {
               }
             }
           }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("keys.help")
+            wrapMode: Text.Wrap
+            color: root.bar.foreground
+            opacity: 0.55
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.caption
+          }
         }
+      }
       }
     }
   }
