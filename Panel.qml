@@ -44,6 +44,8 @@ Panel {
   property bool cursorActive: false
   // The panel shows the key binds instead of the settings.
   property bool showKeys: false
+  // The panel shows the monitors instead of the settings.
+  property bool showMonitors: false
   // Auto arrange options (layouts.json "auto"), as `w-manager status` reports them.
   property var auto: ({ enabled: true, mode: "count", steps: ["halves", "halves", "thirds", "grid"], on_close: true, exclude: [] })
   property string fullName: "Maximized"
@@ -134,7 +136,7 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
-    if (root.showKeys) {
+    if (root.showKeys || root.showMonitors) {
       var flick = panel.loadedContent ? panel.loadedContent.scrollArea.contentItem : null
       if (flick && dy !== 0) flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY + dy * Style.space(40)))
       return
@@ -282,6 +284,7 @@ Panel {
     if (!opened) return
     root.cursorActive = false
     root.showKeys = false
+    root.showMonitors = false
     root.error = ""
     refresh()
   }
@@ -372,7 +375,7 @@ Panel {
           Column {
             anchors.left: heroPreview.right
             anchors.leftMargin: Style.space(10)
-            anchors.right: keysButton.left
+            anchors.right: monitorsButton.visible ? monitorsButton.left : keysButton.left
             anchors.rightMargin: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
@@ -402,18 +405,38 @@ Panel {
           }
 
           Button {
-            id: keysButton
-            anchors.right: parent.right
+            id: monitorsButton
+            visible: !root.showKeys && !root.showMonitors
+            anchors.right: keysButton.left
+            anchors.rightMargin: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
-            iconText: root.showKeys ? "󰁍" : "󰌌"
-            text: root.showKeys ? strings.t("action.back") : strings.t("action.keys")
+            iconText: "󰍹"
+            tooltipText: strings.t("action.monitors")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
             bordered: true
-            active: root.showKeys
             onClicked: {
-              root.showKeys = !root.showKeys
+              root.showMonitors = true
+              scrollArea.contentItem.contentY = 0
+            }
+          }
+
+          Button {
+            id: keysButton
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            readonly property bool back: root.showKeys || root.showMonitors
+            iconText: back ? "󰁍" : "󰌌"
+            text: back ? strings.t("action.back") : ""
+            tooltipText: back ? "" : strings.t("action.keys")
+            fontSize: Style.font.bodySmall
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            bordered: true
+            onClicked: {
+              if (back) { root.showKeys = false; root.showMonitors = false }
+              else root.showKeys = true
               scrollArea.contentItem.contentY = 0
             }
           }
@@ -434,7 +457,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(10)
-          visible: !root.showKeys
+          visible: !root.showKeys && !root.showMonitors
 
         // ---------- Layouts ----------
         Column {
@@ -853,6 +876,15 @@ Panel {
           }
         }
 
+        }
+
+        // ---------- Monitors (the hero's Monitors button) ----------
+        MonitorsPage {
+          width: parent.width
+          visible: root.showMonitors
+          active: root.showMonitors && root.opened
+          host: root
+          tr: strings
         }
 
         // ---------- Key binds (the hero's Key binds button) ----------

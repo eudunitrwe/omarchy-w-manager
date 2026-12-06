@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -2024,6 +2024,11 @@ USAGE = """usage: w-manager <command>
   tray [--autostart]          (Linux without Omarchy) tray icon
   update check [--json] | update install
   token set <token> | token clear | token status   GitHub token for updates
+  monitors [--json]           connected monitors: mode, scale, rotation, position
+  monitors set <name> [mode WxH@HZ] [scale S] [rotate 0|90|180|270]
+               [pos XxY | right-of|left-of|above|below <name>] [on|off] [primary]
+                              change a monitor; it comes back after 15 s
+                              unless `monitors keep` follows (--no-confirm skips that)
   auto [status]               auto arrange settings
   auto on|off                 arrange windows by themselves when they open
   auto mode count|active      layout by window count, or always the active one
@@ -2154,6 +2159,10 @@ def run_action(argv):
             return
         import wm_linux
         return wm_linux.run_tray()
+
+    if cmd in ("monitors", "displays"):
+        import wm_monitors
+        return wm_monitors.cli(args)
 
     if cmd == "status":
         active = active_layout(cfg, st)["id"]

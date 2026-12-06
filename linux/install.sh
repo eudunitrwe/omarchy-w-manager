@@ -126,6 +126,8 @@ chmod 755 "$app/w_manager.py"
 install -m644 "$repo/LICENSE" "$repo/README.md" "$app"/
 ln -sfn "$app/w_manager.py" "$bin"
 install -Dm644 "$here/w-manager.conf" "$keys_conf"
+# The monitors file the settings write; sourced from w-manager.conf, so it has to exist.
+[[ -f "$hypr_dir/w-manager-monitors.conf" ]] || : >"$hypr_dir/w-manager-monitors.conf"
 say "Installed $app (command: $bin)"
 say "Installed $keys_conf"
 

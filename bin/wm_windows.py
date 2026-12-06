@@ -212,7 +212,7 @@ class Tray:
 # ---------------------------------------------------------------- settings window
 
 def run_settings(page: str = "") -> None:
-    if len(sys.argv) > 2 and sys.argv[2] in ("updates", "layouts", "auto", "general", "keys"):
+    if len(sys.argv) > 2 and sys.argv[2] in ("updates", "layouts", "auto", "monitors", "general", "keys"):
         page = sys.argv[2]
     # One settings window: a second start brings the first to the front.
     kernel32.CreateMutexW.restype = wintypes.HANDLE
@@ -271,6 +271,7 @@ class SettingsWindow:
         self.root.bind_all("<MouseWheel>", self._wheel)
         for name, title, build in (("layouts", "Layouts", self._layouts_page),
                                    ("auto", "Auto arrange", self._auto_page),
+                                   ("monitors", "Monitors", self._monitors_page),
                                    ("general", "General", self._general_page),
                                    ("keys", "Keys", self._keys_page),
                                    ("updates", "Updates", self._updates_page)):
@@ -513,6 +514,200 @@ class SettingsWindow:
         self.auto_error.pack(anchor="w", pady=(10, 0))
 
     # -- general
+    # -- monitors
+    def _monitors_page(self, f):
+        self.mon_frame = f
+        self.mon_pick = ""
+        self.mon_left = 0
+        self.mon_tick = None
+        self.mon_error = ""
+        self._load_monitors()
+
+    def _load_monitors(self):
+        import wm_monitors as mon
+        try:
+            self.mon_state = mon.state()
+            self.mon_drafts = mon.drafts(self.mon_state)
+        except (mon.MonitorError, SystemExit, OSError) as e:
+            self.mon_state, self.mon_drafts, self.mon_error = None, [], str(e)
+        pend = self.mon_state and self.mon_state["pending"]
+        self.mon_left = pend["left"] if pend else 0
+        if self.mon_left and not self.mon_tick:
+            self.mon_tick = self.root.after(1000, self._monitor_tick)
+        self._fill_monitors()
+
+    def _monitor_tick(self):
+        self.mon_left -= 1
+        if self.mon_left <= 0:
+            self.mon_tick = None
+            self.root.after(1200, self._load_monitors)
+            return
+        if getattr(self, "mon_question", None) is not None:
+            try:
+                self.mon_question.config(text=f"Keep these settings? The old ones come back in {self.mon_left} s.")
+            except self.tk.TclError:
+                pass
+        self.mon_tick = self.root.after(1000, self._monitor_tick)
+
+    def _fill_monitors(self):
+        import wm_monitors as mon
+        tk, ttk = self.tk, self.ttk
+        f = self.mon_frame
+        for child in f.winfo_children():
+            child.destroy()
+        self.mon_question = None
+        st, ds = self.mon_state, self.mon_drafts
+        if not st or not ds:
+            ttk.Label(f, text="No monitors found.").pack(anchor="w")
+            ttk.Label(f, text=self.mon_error, foreground="#c0392b", wraplength=520).pack(anchor="w")
+            return
+        feats = st["features"]
+        d = next((x for x in ds if x["name"] == self.mon_pick), None) or \
+            next((x for x in ds if x["enabled"]), ds[0])
+        self.mon_pick = d["name"]
+        redraw = lambda: self.root.after_idle(self._fill_monitors)
+
+        # A small map of the monitors that are on; a click picks one.
+        canvas = tk.Canvas(f, height=130, highlightthickness=0)
+        canvas.pack(fill="x", pady=(0, 6))
+        boxes = []
+        for m in st["monitors"]:
+            if m["enabled"]:
+                w, h = mon.logical_size(m)
+                boxes.append((m["name"], m["x"], m["y"], w, h))
+
+        def draw(_e=None):
+            canvas.delete("all")
+            if not boxes:
+                return
+            cw = max(canvas.winfo_width(), 200)
+            x0, y0 = min(b[1] for b in boxes), min(b[2] for b in boxes)
+            bw = max(b[1] + b[3] for b in boxes) - x0
+            bh = max(b[2] + b[4] for b in boxes) - y0
+            k = min((cw - 10) / max(bw, 1), 120 / max(bh, 1))
+            ox, oy = (cw - bw * k) / 2, (130 - bh * k) / 2
+            for name, x, y, w, h in boxes:
+                picked = name == d["name"]
+                tag = "m_" + str(len(canvas.find_all()))
+                canvas.create_rectangle(ox + (x - x0) * k + 1, oy + (y - y0) * k + 1, ox + (x - x0 + w) * k - 1,
+                                        oy + (y - y0 + h) * k - 1, fill="#cfe3ff" if picked else "#eeeeee",
+                                        outline="#0a64d6" if picked else "#888888", width=2 if picked else 1, tags=tag)
+                canvas.create_text(ox + (x - x0 + w / 2) * k, oy + (y - y0 + h / 2) * k, tags=tag,
+                                   text=name.replace("\\", "").replace(".", ""))
+                canvas.tag_bind(tag, "<Button-1>", lambda e, n=name: (setattr(self, "mon_pick", n), redraw()))
+
+        canvas.bind("<Configure>", draw)
+
+        pick = ttk.Frame(f)
+        pick.pack(anchor="w")
+        self.mon_var = tk.StringVar(value=d["name"])
+        for x in ds:
+            text = x["label"] + ("" if x["enabled"] else " (off)")
+            ttk.Radiobutton(pick, text=text, value=x["name"], variable=self.mon_var,
+                            command=lambda n=x["name"]: (setattr(self, "mon_pick", n), redraw())).pack(anchor="w")
+
+        grid = ttk.Frame(f)
+        grid.pack(fill="x", pady=8)
+        grid.columnconfigure(1, weight=1)
+        row = [0]
+
+        def add(text, widget):
+            ttk.Label(grid, text=text).grid(row=row[0], column=0, sticky="w", padx=(0, 10), pady=3)
+            widget.grid(row=row[0], column=1, sticky="we", pady=3)
+            row[0] += 1
+
+        def combo(items, current, on_pick):
+            values = [v for v, _ in items]
+            box = ttk.Combobox(grid, state="readonly", values=[t for _, t in items])
+            box.current(values.index(current) if current in values else 0)
+
+            def picked(_e):
+                v = values[box.current()]
+                if v != current:
+                    on_pick(v)
+                    redraw()
+
+            box.bind("<<ComboboxSelected>>", picked)
+            return box
+
+        if feats["enable"] == "all":
+            on = tk.BooleanVar(value=d["enabled"])
+            add("On", ttk.Checkbutton(grid, variable=on,
+                                      command=lambda: (d.__setitem__("enabled", on.get()), redraw())))
+        if d["enabled"]:
+            sizes = [(f'{m["width"]}x{m["height"]}', f'{m["width"]} × {m["height"]}') for m in d["modes"]]
+            add("Resolution", combo(sizes, f'{d["width"]}x{d["height"]}',
+                                    lambda v: mon.set_size(d, *map(int, v.split("x")))))
+            add("Refresh rate", combo([(r, f"{r:g} Hz") for r in mon.rates_for(d)], d["refresh"],
+                                      lambda v: d.__setitem__("refresh", v)))
+            add("Rotation", combo(mon.ROTATIONS, d["transform"], lambda v: d.__setitem__("transform", v)))
+            add("Position", combo(mon.pos_options(ds, d), d["pos"],
+                                  lambda v: (d.__setitem__("pos", v), d.__setitem__("offset", 0))))
+            if d["pos"] == "xy":
+                xy = ttk.Frame(grid)
+                for key in ("x", "y"):
+                    var = tk.IntVar(value=d[key])
+                    ttk.Label(xy, text=key.upper()).pack(side="left", padx=(0, 4))
+                    spin = ttk.Spinbox(xy, from_=-20000, to=20000, increment=10, width=8, textvariable=var)
+                    spin.pack(side="left", padx=(0, 10))
+
+                    def store(*_a, key=key, var=var):
+                        try:
+                            d[key] = int(var.get())
+                        except (ValueError, tk.TclError):
+                            pass
+
+                    var.trace_add("write", store)
+                add("", xy)
+            if feats["primary"]:
+                prim = tk.BooleanVar(value=d["primary"])
+
+                def primary():
+                    for o in ds:
+                        o["primary"] = False
+                    d["primary"] = prim.get()
+
+                add("Main monitor", ttk.Checkbutton(grid, variable=prim, command=primary))
+
+        if self.mon_left > 0:
+            bar = ttk.Frame(f)
+            bar.pack(fill="x", pady=(4, 0))
+            self.mon_question = ttk.Label(bar, text=f"Keep these settings? The old ones come back in {self.mon_left} s.")
+            self.mon_question.pack(side="left")
+
+            def answer(keep_it):
+                if keep_it:
+                    mon.keep()
+                else:
+                    try:
+                        mon.revert()
+                    except mon.MonitorError as e:
+                        self.mon_error = str(e)
+                if self.mon_tick:
+                    self.root.after_cancel(self.mon_tick)
+                    self.mon_tick = None
+                self.root.after(700, self._load_monitors)
+
+            ttk.Button(bar, text="Go back", command=lambda: answer(False)).pack(side="right")
+            ttk.Button(bar, text="Keep", command=lambda: answer(True)).pack(side="right", padx=6)
+        else:
+            buttons = ttk.Frame(f)
+            buttons.pack(anchor="w", pady=(4, 0))
+
+            def do_apply():
+                self.mon_error = ""
+                try:
+                    mon.apply(mon.to_changes(ds, feats))
+                except mon.MonitorError as e:
+                    self.mon_error = str(e)
+                self.root.after(700, self._load_monitors)
+
+            ttk.Button(buttons, text="Apply", command=do_apply).pack(side="left")
+            ttk.Button(buttons, text="Undo edits", command=self._load_monitors).pack(side="left", padx=6)
+        if self.mon_error:
+            ttk.Label(f, text=self.mon_error, foreground="#c0392b", wraplength=520).pack(anchor="w", pady=(6, 0))
+        ttk.Label(f, text=mon.store_text(st["store"]), wraplength=520).pack(anchor="w", pady=(8, 0))
+
     def _general_page(self, f):
         tk, ttk = self.tk, self.ttk
         cfg = core.load_config()

@@ -92,6 +92,28 @@ The repository is private, so GitHub wants a token. W_Manager uses, in order,
 fine-grained token with read-only access to *Contents* of this repository is
 enough.
 
+## Monitors
+
+The settings have a **Monitors** page (in the Omarchy panel: the monitor button at the top). It shows the monitors on a small map; pick one and set:
+
+- **on / off** (on Omarchy only the laptop's own screen can be switched off),
+- **resolution** and **refresh rate** (only modes the monitor offers),
+- **scale** (Linux; on Windows it stays in Windows' display settings),
+- **rotation** (0°, 90°, 180°, 270°),
+- **position**: right of / left of / above / below another monitor (it stays there when sizes change), or an exact X, Y,
+- **main monitor** (Windows).
+
+**Apply** changes every monitor at once. Like Windows does, the old settings come back by themselves after 15 seconds unless you press **Keep**, so a mode the screen can't show never leaves you in the dark.
+
+Where they are saved: on Omarchy, per physical monitor where the Omarchy monitor panel keeps its settings (they win over `monitors.lua`); on Hyprland with `hyprland.conf`, in `~/.config/hypr/w-manager-monitors.conf`; on Windows, in Windows itself.
+
+```
+w-manager monitors                      # list
+w-manager monitors set DP-2 mode 2560x1440@144
+w-manager monitors set HDMI-A-1 right-of DP-2 scale 1.25
+w-manager monitors keep                 # keep the last change (else it reverts after 15 s)
+```
+
 ## Layouts
 
 `layouts.json` (Linux `~/.config/w-manager/`, Windows `%APPDATA%\w-manager\`) — the same

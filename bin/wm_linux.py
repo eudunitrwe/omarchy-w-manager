@@ -395,7 +395,7 @@ def run_settings():
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk
 
-    page = next((a for a in sys.argv[2:] if a in ("layouts", "auto", "general", "keys", "updates")), "layouts")
+    page = next((a for a in sys.argv[2:] if a in ("layouts", "auto", "monitors", "general", "keys", "updates")), "layouts")
 
     class Settings(Gtk.Application):
         def __init__(self):
@@ -421,6 +421,7 @@ def run_settings():
             win.set_titlebar(header)
             for name, title, build in (("layouts", "Layouts", self.layouts_page),
                                        ("auto", "Auto arrange", self.auto_page),
+                                       ("monitors", "Monitors", self.monitors_page),
                                        ("general", "General", self.general_page),
                                        ("keys", "Keys", self.keys_page),
                                        ("updates", "Updates", self.updates_page)):
@@ -556,6 +557,184 @@ def run_settings():
                 self.new_name.set_text("")
                 self.new_spec.set_text("")
                 self.fill_layouts()
+
+        # ---- monitors
+        def monitors_page(self, box):
+            self.mon_box = box
+            self.mon_pick = ""
+            self.mon_left = 0
+            self.mon_tick = None
+            self.load_monitors()
+
+        def load_monitors(self):
+            import wm_monitors as mon
+            try:
+                self.mon_state = mon.state()
+                self.mon_drafts = mon.drafts(self.mon_state)
+                self.mon_error = ""
+            except (mon.MonitorError, SystemExit) as e:
+                self.mon_state, self.mon_drafts, self.mon_error = None, [], str(e)
+            pend = self.mon_state and self.mon_state["pending"]
+            self.mon_left = pend["left"] if pend else 0
+            if self.mon_left and not self.mon_tick:
+                self.mon_tick = GLib.timeout_add_seconds(1, self.monitor_tick)
+            self.fill_monitors()
+            return False
+
+        def monitor_tick(self):
+            self.mon_left -= 1
+            if self.mon_left <= 0:
+                self.mon_tick = None
+                GLib.timeout_add(1200, self.load_monitors)
+                return False
+            if hasattr(self, "mon_question"):
+                self.mon_question.set_text(f"Keep these settings? The old ones come back in {self.mon_left} s.")
+            return True
+
+        def fill_monitors(self):
+            import wm_monitors as mon
+            box = self.mon_box
+            while (child := box.get_first_child()) is not None:
+                box.remove(child)
+            error = self.label(self.mon_error, "error", wrap=True)
+            st, ds = self.mon_state, self.mon_drafts
+            if not st or not ds:
+                box.append(self.label("No monitors found.", "dim"))
+                box.append(error)
+                return
+            feats = st["features"]
+            d = next((x for x in ds if x["name"] == self.mon_pick), None) or \
+                next((x for x in ds if x["enabled"]), ds[0])
+            self.mon_pick = d["name"]
+            redraw = lambda *a: GLib.idle_add(self.fill_monitors)
+
+            def dropdown(items, current, on_pick):
+                dd = Gtk.DropDown(model=Gtk.StringList.new([t for _, t in items]), hexpand=True)
+                values = [v for v, _ in items]
+                dd.set_selected(values.index(current) if current in values else 0)
+
+                def picked(w, p):
+                    v = values[w.get_selected()]
+                    if v != current:
+                        on_pick(v)
+                        redraw()
+
+                dd.connect("notify::selected", picked)
+                return dd
+
+            # Which monitor
+            pick = Gtk.Box(spacing=0)
+            pick.add_css_class("linked")
+            first = None
+            for x in ds:
+                b = Gtk.ToggleButton(label=x["name"] + ("" if x["enabled"] else " (off)"),
+                                     active=x is d, group=first, tooltip_text=x["label"])
+                first = first or b
+                b.connect("toggled", lambda b, n=x["name"]: b.get_active() and n != self.mon_pick
+                          and (setattr(self, "mon_pick", n), redraw()))
+                pick.append(b)
+            box.append(pick)
+            box.append(self.label(d["label"], "dim"))
+
+            grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+            row = 0
+
+            def add(text, widget):
+                nonlocal row
+                grid.attach(self.label(text), 0, row, 1, 1)
+                grid.attach(widget, 1, row, 1, 1)
+                row += 1
+
+            if feats["enable"] == "all" or (feats["enable"] == "internal" and d["internal"]):
+                sw = Gtk.Switch(active=d["enabled"], halign=Gtk.Align.START)
+                sw.connect("notify::active", lambda s, p: (d.__setitem__("enabled", s.get_active()), redraw()))
+                add("On", sw)
+            if d["enabled"]:
+                sizes = [(f'{m["width"]}x{m["height"]}', f'{m["width"]} × {m["height"]}') for m in d["modes"]]
+                add("Resolution", dropdown(sizes, f'{d["width"]}x{d["height"]}',
+                                           lambda v: mon.set_size(d, *map(int, v.split("x")))))
+                add("Refresh rate", dropdown([(r, f"{r:g} Hz") for r in mon.rates_for(d)], d["refresh"],
+                                             lambda v: d.__setitem__("refresh", v)))
+                if feats["scale"]:
+                    scales = list(mon.SCALES)
+                    near = next((x for x in scales if abs(x - d["scale"]) < 0.002), None)
+                    if near is None:
+                        scales.insert(0, d["scale"])
+                        near = d["scale"]
+                    add("Scale", dropdown([(x, f"{round(x * 100)} %") for x in scales], near,
+                                          lambda v: d.__setitem__("scale", v)))
+                add("Rotation", dropdown(mon.ROTATIONS, d["transform"], lambda v: d.__setitem__("transform", v)))
+                add("Position", dropdown(mon.pos_options(ds, d), d["pos"],
+                                         lambda v: (d.__setitem__("pos", v), d.__setitem__("offset", 0))))
+                if d["pos"] == "xy":
+                    xy = Gtk.Box(spacing=8)
+                    for key in ("x", "y"):
+                        spin = Gtk.SpinButton.new_with_range(-20000, 20000, 10)
+                        spin.set_value(d[key])
+                        spin.connect("value-changed", lambda s, k=key: d.__setitem__(k, int(s.get_value())))
+                        xy.append(self.label(key.upper()))
+                        xy.append(spin)
+                    add("", xy)
+                if feats["primary"]:
+                    chk = Gtk.CheckButton(label="Main monitor", active=d["primary"])
+
+                    def primary(c):
+                        for o in ds:
+                            o["primary"] = False
+                        d["primary"] = c.get_active()
+
+                    chk.connect("toggled", primary)
+                    add("", chk)
+            box.append(grid)
+
+            if self.mon_left > 0:
+                bar = Gtk.Box(spacing=8)
+                self.mon_question = self.label(f"Keep these settings? The old ones come back in {self.mon_left} s.",
+                                               wrap=True)
+                self.mon_question.set_hexpand(True)
+                keep = Gtk.Button(label="Keep")
+                keep.add_css_class("suggested-action")
+                back = Gtk.Button(label="Go back")
+
+                def answer(keep_it):
+                    if keep_it:
+                        mon.keep()
+                    else:
+                        try:
+                            mon.revert()
+                        except mon.MonitorError as e:
+                            self.mon_error = str(e)
+                    if self.mon_tick:
+                        GLib.source_remove(self.mon_tick)
+                        self.mon_tick = None
+                    GLib.timeout_add(700, self.load_monitors)
+
+                keep.connect("clicked", lambda b: answer(True))
+                back.connect("clicked", lambda b: answer(False))
+                for w in (self.mon_question, keep, back):
+                    bar.append(w)
+                box.append(bar)
+            else:
+                buttons = Gtk.Box(spacing=8)
+                apply = Gtk.Button(label="Apply")
+                apply.add_css_class("suggested-action")
+                undo = Gtk.Button(label="Undo edits")
+
+                def do_apply(b):
+                    try:
+                        mon.apply(mon.to_changes(ds, feats))
+                        self.mon_error = ""
+                    except mon.MonitorError as e:
+                        self.mon_error = str(e)
+                    GLib.timeout_add(700, self.load_monitors)
+
+                apply.connect("clicked", do_apply)
+                undo.connect("clicked", lambda b: self.load_monitors())
+                buttons.append(apply)
+                buttons.append(undo)
+                box.append(buttons)
+            box.append(error)
+            box.append(self.label(mon.store_text(st["store"]), "dim", wrap=True))
 
         # ---- auto arrange
         def auto_page(self, box):
