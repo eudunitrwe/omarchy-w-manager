@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -478,12 +478,13 @@ class Hyprland:
     # Omarchy's floating mode gives windows a titlebar (hyprbars) drawn above
     # the window, outside its "at"/"size". Every rect W_Manager deals in is the
     # outer one, titlebar included, so the bar never slides under the top bar.
-    _CSD_APPS = re.compile(r"((google-)?[cC]hrom(e|ium)|[bB]rave-(browser|origin)|[mM]icrosoft-edge|Vivaldi-stable|helium)")
+    # Whole class only: web apps (class "chrome-<site>__...") do get a hyprbar.
+    _CSD_APPS = re.compile(r"(([gG]oogle-)?[cC]hrom(e|ium)|[bB]rave-(browser|origin)|[mM]icrosoft-edge|Vivaldi-stable|helium)")
 
     def titlebar(self, w) -> int:
         if os.environ.get("W_MANAGER_TITLEBAR"):
             return int(os.environ["W_MANAGER_TITLEBAR"])
-        if self._CSD_APPS.search(w.get("class") or "") or w.get("fullscreen"):
+        if self._CSD_APPS.fullmatch(w.get("class") or "") or w.get("fullscreen"):
             return 0
         try:
             decos = json.loads(subprocess.run(["hyprctl", "decorations", f'address:{w["address"]}', "-j"],
