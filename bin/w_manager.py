@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -475,8 +475,35 @@ class Hyprland:
     def window_id(self, w) -> str:
         return w["address"]
 
+    # Omarchy's floating mode gives windows a titlebar (hyprbars) drawn above
+    # the window, outside its "at"/"size". Every rect W_Manager deals in is the
+    # outer one, titlebar included, so the bar never slides under the top bar.
+    _CSD_APPS = re.compile(r"((google-)?[cC]hrom(e|ium)|[bB]rave-(browser|origin)|[mM]icrosoft-edge|Vivaldi-stable|helium)")
+
+    def titlebar(self, w) -> int:
+        if os.environ.get("W_MANAGER_TITLEBAR"):
+            return int(os.environ["W_MANAGER_TITLEBAR"])
+        if self._CSD_APPS.search(w.get("class") or "") or w.get("fullscreen"):
+            return 0
+        try:
+            decos = json.loads(subprocess.run(["hyprctl", "decorations", f'address:{w["address"]}', "-j"],
+                                              capture_output=True, text=True).stdout or "[]")
+        except ValueError:
+            return 0
+        if not any(d.get("decorationName") == "Hyprbar" for d in decos or []):
+            return 0
+        if getattr(self, "_bar_height", None) is None:
+            try:
+                out = subprocess.run(["hyprctl", "getoption", "plugin:hyprbars:bar_height", "-j"],
+                                     capture_output=True, text=True).stdout
+                self._bar_height = int(json.loads(out).get("int") or 0)
+            except (ValueError, AttributeError, TypeError):
+                self._bar_height = 30
+        return self._bar_height
+
     def rect(self, w):
-        return (w["at"][0], w["at"][1], w["size"][0], w["size"][1])
+        tb = self.titlebar(w)
+        return (w["at"][0], w["at"][1] - tb, w["size"][0], w["size"][1] + tb)
 
     def work_area(self, w):
         mons = self._json("monitors") or []
@@ -517,6 +544,8 @@ class Hyprland:
         if not w.get("floating"):
             self._float(win, True)
         x, y, width, height = (int(v) for v in rect)
+        tb = self.titlebar(dict(w, fullscreen=0))  # fullscreen was just left above
+        y, height = y + tb, height - tb
         self._dispatch(f'hl.dsp.window.resize({{ window = "{win}", x = {width}, y = {height} }})',
                        f"resizewindowpixel exact {width} {height},{win}")
         self._dispatch(f'hl.dsp.window.move({{ window = "{win}", x = {x}, y = {y} }})',
