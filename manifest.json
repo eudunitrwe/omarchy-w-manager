@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "yuki.w-manager",
   "name": "W_Manager",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "author": "yuki",
   "license": "MIT",
   "description": "Zone window layouts with Alt keys, auto arrange of new windows, Alt+R back to normal size, monitor settings (resolution, Hz, scale, rotation, position), updates from GitHub; the same tool runs on plain Arch and Windows.",

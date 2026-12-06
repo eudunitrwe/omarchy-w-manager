@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -447,6 +447,15 @@ class Hyprland:
         self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", mode = "fullscreen", action = "toggle" }})',
                        "fullscreen 0")
 
+    def _fullscreen_leave(self, win, state):
+        """Out of full screen (state 2, 3) or maximized (1). A toggle in the
+        other mode would not end it: maximized + toggle "fullscreen" = 2."""
+        if self.mode() == "classic":
+            self._focus_window(win)
+        mode = "maximized" if state == 1 else "fullscreen"
+        self._dispatch(f'hl.dsp.window.fullscreen({{ window = "{win}", mode = "{mode}", action = "unset" }})',
+                       "fullscreenstate 0 0")
+
     def _tag(self, win, tag):
         self._dispatch(f'hl.dsp.window.tag({{ tag = "{tag}", window = "{win}" }})', f"tagwindow {tag} {win}")
 
@@ -475,16 +484,48 @@ class Hyprland:
     def window_id(self, w) -> str:
         return w["address"]
 
-    # Omarchy's floating mode gives windows a titlebar (hyprbars) drawn above
+    # Omarchy gives every floating window a titlebar (hyprbars) drawn above
     # the window, outside its "at"/"size". Every rect W_Manager deals in is the
     # outer one, titlebar included, so the bar never slides under the top bar.
-    # Whole class only: web apps (class "chrome-<site>__...") do get a hyprbar.
-    _CSD_APPS = re.compile(r"(([gG]oogle-)?[cC]hrom(e|ium)|[bB]rave-(browser|origin)|[mM]icrosoft-edge|Vivaldi-stable|helium)")
+    # `hyprctl decorations` lists "Hyprbar" on every window, also the ones the
+    # bar is not drawn on, so the windows without one follow Omarchy's own
+    # hyprbars:no_bar rules (default/hypr/workspace-modes.lua). Hyprland
+    # matches a rule's class against the whole class: Chrome web apps
+    # ("chrome-<site>__...") are not the browser and do get a titlebar.
+    _CSD_APPS_DEFAULT = r"((google-)?[cC]hrom(e|ium)|[bB]rave-(browser|origin)|[mM]icrosoft-edge|Vivaldi-stable|helium)"
+    _NO_BAR_CLASSES = re.compile(r"WebcamOverlay-(small|medium|large)")
+
+    def _csd_apps(self):
+        """Omarchy's o.self_framed_apps (= o.chromium_browsers), read from its
+        helpers.lua so the two stay in step; the 3.x value when not found."""
+        if getattr(self, "_csd_re", None) is None:
+            pattern = self._CSD_APPS_DEFAULT
+            base = os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy"
+            try:
+                with open(os.path.join(base, "default", "hypr", "helpers.lua"), encoding="utf-8") as f:
+                    m = re.search(r'^o\.chromium_browsers\s*=\s*"([^"\\]+)"', f.read(), re.M)
+                if m:
+                    pattern = m.group(1)
+            except OSError:
+                pass
+            try:
+                self._csd_re = re.compile(pattern)
+            except re.error:
+                self._csd_re = re.compile(self._CSD_APPS_DEFAULT)
+        return self._csd_re
+
+    def no_bar(self, w) -> bool:
+        cls = w.get("class") or ""
+        tags = [str(t).rstrip("*") for t in w.get("tags") or []]
+        return bool(self._csd_apps().fullmatch(cls) or self._NO_BAR_CLASSES.fullmatch(cls) or "pip" in tags
+                    or (cls == "Hermes" and w.get("title") == "Hermes HUD"))
 
     def titlebar(self, w) -> int:
         if os.environ.get("W_MANAGER_TITLEBAR"):
             return int(os.environ["W_MANAGER_TITLEBAR"])
-        if self._CSD_APPS.fullmatch(w.get("class") or "") or w.get("fullscreen"):
+        # Tiled windows have no titlebar; a maximized one (fullscreen 1) keeps
+        # it, only real full screen (2, 3) hides it.
+        if not w.get("floating") or (w.get("fullscreen") or 0) >= 2 or self.no_bar(w):
             return 0
         try:
             decos = json.loads(subprocess.run(["hyprctl", "decorations", f'address:{w["address"]}', "-j"],
@@ -492,7 +533,7 @@ class Hyprland:
         except ValueError:
             return 0
         if not any(d.get("decorationName") == "Hyprbar" for d in decos or []):
-            return 0
+            return 0  # the titlebars plugin is not loaded
         if getattr(self, "_bar_height", None) is None:
             try:
                 out = subprocess.run(["hyprctl", "getoption", "plugin:hyprbars:bar_height", "-j"],
@@ -541,11 +582,11 @@ class Hyprland:
     def place(self, w, rect, focus=True):
         win = f'address:{w["address"]}'
         if w.get("fullscreen"):
-            self._fullscreen_toggle(win)
+            self._fullscreen_leave(win, w["fullscreen"])
         if not w.get("floating"):
             self._float(win, True)
         x, y, width, height = (int(v) for v in rect)
-        tb = self.titlebar(dict(w, fullscreen=0))  # fullscreen was just left above
+        tb = self.titlebar(dict(w, fullscreen=0, floating=True))  # floated and out of full screen above
         y, height = y + tb, height - tb
         self._dispatch(f'hl.dsp.window.resize({{ window = "{win}", x = {width}, y = {height} }})',
                        f"resizewindowpixel exact {width} {height},{win}")
@@ -599,8 +640,10 @@ class Hyprland:
     def leave_fullscreen(self, w, st) -> bool:
         if not w.get("fullscreen"):
             return False
-        self._fullscreen_toggle(f'address:{w["address"]}')
-        w["fullscreen"] = 0  # so place() does not toggle it back on
+        self._fullscreen_leave(f'address:{w["address"]}', w["fullscreen"])
+        # Where it is now, out of full screen (and so place() leaves it be).
+        now = next((c for c in (self._json("clients") or []) if c.get("address") == w["address"]), None)
+        w.update(now or {}, fullscreen=0)
         return True
 
     def minimize(self, w, st):
