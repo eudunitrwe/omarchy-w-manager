@@ -11,7 +11,11 @@
 # Usage: linux/install.sh            install or update (also used by the in-app updater)
 #        linux/install.sh --uninstall
 #
-# On Omarchy (hyprland.lua) use the repository as the bar plugin instead; see README.
+# On Hyprland configured in Lua (Omarchy, hyprland.lua) this folder is the bar
+# plugin (see README), so the script only adds what the plugin cannot:
+#   ~/.local/bin/w-manager                    command, links to bin/w_manager.py in this folder
+#   ~/.config/hypr/bindings.lua               the keys from linux/w-manager.lua, between
+#                                             "-- >>> W_Manager keys" and "-- <<< W_Manager keys"
 
 set -euo pipefail
 
@@ -27,6 +31,13 @@ bin="$HOME/.local/bin/w-manager"
 desktop="$data_home/applications/w-manager.desktop"
 source_line="source = ~/.config/hypr/w-manager.conf"
 marker="# W_Manager"
+
+# Hyprland configured in Lua.
+lua_conf="$hypr_dir/hyprland.lua"
+lua_bindings="$hypr_dir/bindings.lua"
+lua_keys="$here/w-manager.lua"
+lua_begin="-- >>> W_Manager keys"
+lua_end="-- <<< W_Manager keys"
 
 # Names used before 2.0.0 (Arch_D W_manager).
 old_bin="$HOME/.local/bin/arch-d-wmanager"
@@ -81,11 +92,80 @@ remove_old_names() {
   drop_lines "$old_source_line" "$old_marker"
 }
 
+# Print bindings.lua without the W_Manager keys block and without the blank
+# lines left at its end.
+lua_without_block() {
+  awk -v b="$lua_begin" -v e="$lua_end" '
+    index($0, b) == 1 { skip = 1; next }
+    skip && index($0, e) == 1 { skip = 0; next }
+    !skip' "$lua_bindings" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+}
+
+# Remove the W_Manager keys block from bindings.lua, keeping a backup.
+drop_lua_block() {
+  [[ -f $lua_bindings ]] && grep -qF -- "$lua_begin" "$lua_bindings" || return 0
+  backup "$lua_bindings"
+  lua_without_block > "$lua_bindings.tmp"
+  cat "$lua_bindings.tmp" > "$lua_bindings" && rm -f "$lua_bindings.tmp"
+}
+
+# Hyprland configured in Lua: link the command to this folder and write the keys.
+install_lua() {
+  [[ -f $lua_keys ]] || die "$lua_keys is missing"
+  local plugin_dir="$config_home/omarchy/plugins/yuki.w-manager"
+  if [[ $repo != "$(cd "$plugin_dir" 2>/dev/null && pwd)" ]]; then
+    warn "This folder is not $plugin_dir; the command and the keys will use $repo."
+  fi
+  grep -qE 'hypr\.bindings|bindings\.lua' "$lua_conf" ||
+    warn "$lua_conf does not load hypr.bindings, so the keys written to $lua_bindings will not load."
+
+  mkdir -p "$(dirname "$bin")"
+  ln -sfn "$repo/bin/w_manager.py" "$bin"
+  say "Linked $bin -> $repo/bin/w_manager.py"
+
+  mkdir -p "$hypr_dir"
+  if [[ -f $lua_bindings ]]; then
+    backup "$lua_bindings"
+    lua_without_block > "$lua_bindings.tmp"
+  else
+    : > "$lua_bindings.tmp"
+  fi
+  { [[ -s $lua_bindings.tmp ]] && printf '\n'; cat "$lua_keys"; } >> "$lua_bindings.tmp"
+  cat "$lua_bindings.tmp" > "$lua_bindings" && rm -f "$lua_bindings.tmp"
+  say "Wrote the keys to $lua_bindings (backup next to it)"
+
+  # Keys the user already binds outside the block would fire twice or not at all.
+  local conflicts
+  conflicts=$(awk -v b="$lua_begin" -v e="$lua_end" '
+      index($0, b) == 1 { skip = 1 } !skip { print NR ": " $0 } skip && index($0, e) == 1 { skip = 0 }' \
+      "$lua_bindings" |
+    grep -E 'bind\("(ALT|ALT \+ SHIFT|SUPER \+ ALT) \+ (LEFT|RIGHT|UP|DOWN|F|R|Q|M|L|A|Z|code:1[0-8])"' |
+    grep -vE '^[0-9]+: *--' || true)
+  if [[ -n $conflicts ]]; then
+    warn "bindings.lua already binds some of the same keys; remove or change these lines:"
+    printf '%s\n' "$conflicts" >&2
+  fi
+
+  layouts=$("$bin" config)
+  say "Layouts: $layouts"
+  reload_hyprland
+
+  cat <<EOF
+
+Keys: Alt+arrows zones, Alt+F full screen, Alt+R normal size, Alt+Q close,
+Alt+M / Alt+Shift+M minimize / bring back, Alt+L / Alt+Shift+L layouts,
+Alt+A arrange, Alt+Shift+←/→ monitor, Alt+Shift+1..9 zone N,
+Super+Alt+Z the W_Manager panel. Add the bar widget yuki.w-manager for the
+tray icon and auto arrange.
+EOF
+}
+
 uninstall() {
   stop_tray
   rm -f -- "$bin" "$keys_conf" "$desktop"
   rm -rf -- "$app"
   drop_lines "$source_line" "$marker"
+  drop_lua_block
   remove_old_names
   reload_hyprland
   say "W_Manager removed. Your layouts stay in ~/.config/w-manager/."
@@ -101,6 +181,12 @@ fi
 command -v python3 >/dev/null || die "python3 is missing: sudo pacman -S python"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python 3.8 or newer is needed"
 command -v hyprctl >/dev/null || die "hyprctl is missing: W_Manager needs Hyprland (sudo pacman -S hyprland)"
+
+if [[ ! -f $hypr_conf && -f $lua_conf ]]; then
+  install_lua
+  exit 0
+fi
+
 gui=1
 python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null || {
   gui=0
@@ -110,9 +196,6 @@ python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null || {
 command -v notify-send >/dev/null || warn "notify-send is missing; layout changes will not show a notification (sudo pacman -S libnotify)"
 
 if [[ ! -f $hypr_conf ]]; then
-  if [[ -f $hypr_dir/hyprland.lua ]]; then
-    die "This Hyprland is configured in Lua ($hypr_dir/hyprland.lua). On Omarchy, use the repository as the bar plugin (see README); otherwise add the keys from linux/w-manager.conf to your Lua config by hand."
-  fi
   die "No $hypr_conf found. Start Hyprland once so it creates one, then run this again."
 fi
 

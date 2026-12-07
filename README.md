@@ -141,6 +141,13 @@ on the first run.
   in the bar's tray: left click opens the settings panel, right click = next
   layout, middle click = arrange. Super + Alt + Z opens it from the keyboard.
 
+`linux/install.sh` (run from this folder) adds the command link and the keys:
+it writes `linux/w-manager.lua` into `bindings.lua` between
+`-- >>> W_Manager keys` and `-- <<< W_Manager keys` (backup made first),
+replaces that block on every run, warns about the same keys bound elsewhere in
+`bindings.lua` and reloads Hyprland. `linux/install.sh --uninstall` removes the
+block and the link.
+
 ## Arch Linux (Hyprland with hyprland.conf)
 
 Needs `hyprland` and `python`; the tray icon and the settings window need
