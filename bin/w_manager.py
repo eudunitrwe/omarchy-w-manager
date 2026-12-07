@@ -39,13 +39,14 @@ or the exec-once line starts it); on Windows the daemon does it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
 
-VERSION = "2.4.3"
+VERSION = "2.4.4"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -614,18 +615,25 @@ class Hyprland:
             if mx <= cx < mx + mw and my <= cy < my + mh:
                 mon = m
                 break
-        scale = float((mon or {}).get("scale") or 1)
-        if abs(scale - round(scale)) < 1e-6:
+        # Hyprland's scales are whole multiples of 1/120 (Wayland fractional
+        # scale), but hyprctl may print them rounded (4/3 as 1.33): take the
+        # nearest 1/120. A logical coordinate is then on a whole pixel every
+        # `step` px: 1.25 → 4, 1.5 → 2, 4/3 → 3, 1.6 → 5, whole scales → 1.
+        num = round(float((mon or {}).get("scale") or 1) * 120)
+        step = 120 // math.gcd(num, 120) if num > 0 else 1
+        # Past 6 px an edge would move more than is_placed tolerates; leave
+        # such rare scales (1.125 → 8) as they are.
+        if step <= 1 or step > 6:
             return x, y, width, height
         ox, oy = mon["x"], mon["y"]
 
         def snap(v, origin, inward):
-            for k in range(5):
-                for c in (v + inward * k, v - inward * k):
-                    p = (c - origin) * scale
-                    if abs(p - round(p)) < 1e-6:
-                        return c
-            return v  # no whole pixel nearby (odd scale): leave it
+            r = (v - origin) % step
+            if r == 0:
+                return v
+            if 2 * r != step:
+                return v - r if 2 * r < step else v - r + step
+            return v - r + step if inward > 0 else v - r
 
         left, top = snap(x, ox, 1), snap(y, oy, 1)
         right, bottom = snap(x + width, ox, -1), snap(y + height, oy, -1)
