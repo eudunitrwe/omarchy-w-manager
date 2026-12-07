@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.2"
+VERSION = "2.4.3"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -588,6 +588,7 @@ class Hyprland:
         x, y, width, height = (int(v) for v in rect)
         tb = self.titlebar(dict(w, fullscreen=0, floating=True))  # floated and out of full screen above
         y, height = y + tb, height - tb
+        x, y, width, height = self._snap(x, y, width, height)
         self._dispatch(f'hl.dsp.window.resize({{ window = "{win}", x = {width}, y = {height} }})',
                        f"resizewindowpixel exact {width} {height},{win}")
         self._dispatch(f'hl.dsp.window.move({{ window = "{win}", x = {x}, y = {y} }})',
@@ -597,6 +598,38 @@ class Hyprland:
         self._dispatch(f'hl.dsp.window.alter_zorder({{ window = "{win}", mode = "top" }})', f"alterzorder top,{win}")
         if focus:
             self._focus_window(win)
+
+    def _snap(self, x, y, width, height):
+        """Put every edge of the window on a whole physical pixel of its
+        monitor. At a fractional scale (laptop 1.25) a window at y=66 starts on
+        pixel 82.5, and while it animates Hyprland leaves a 1 px trail of its
+        border under the top bar. Each edge moves at most a few pixels, ties
+        towards the inside of the rect so it never grows into the bar."""
+        cx, cy = x + width / 2, y + height / 2
+        mon = None
+        for m in self._json("monitors") or []:
+            if m.get("disabled"):
+                continue
+            mx, my, mw, mh = self._mon_area(dict(m, reserved=[0, 0, 0, 0]))
+            if mx <= cx < mx + mw and my <= cy < my + mh:
+                mon = m
+                break
+        scale = float((mon or {}).get("scale") or 1)
+        if abs(scale - round(scale)) < 1e-6:
+            return x, y, width, height
+        ox, oy = mon["x"], mon["y"]
+
+        def snap(v, origin, inward):
+            for k in range(5):
+                for c in (v + inward * k, v - inward * k):
+                    p = (c - origin) * scale
+                    if abs(p - round(p)) < 1e-6:
+                        return c
+            return v  # no whole pixel nearby (odd scale): leave it
+
+        left, top = snap(x, ox, 1), snap(y, oy, 1)
+        right, bottom = snap(x + width, ox, -1), snap(y + height, oy, -1)
+        return left, top, right - left, bottom - top
 
     def maximize(self, w, area, gap):
         self.place(w, (area[0] + gap, area[1] + gap, area[2] - 2 * gap, area[3] - 2 * gap))
@@ -705,7 +738,7 @@ class Hyprland:
         return str(w.get("class") or w.get("initialClass") or "")
 
     def is_placed(self, w, rect) -> bool:
-        return bool(w.get("floating")) and same_rect(self.rect(w), rect, tol=2)
+        return bool(w.get("floating")) and same_rect(self.rect(w), rect, tol=5)
 
     def focus(self, w):
         self._focus_window(f'address:{w["address"]}')
