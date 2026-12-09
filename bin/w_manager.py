@@ -46,7 +46,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.4.4"
+VERSION = "2.5.0"
 REPO = "eudunitrwe/w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -90,6 +90,14 @@ DEFAULT_CONFIG = {
         "steps": ["halves", "halves", "thirds", "grid"],
         "on_close": True,  # close the gap a closed window leaves
         "exclude": [],  # app classes (Linux) / program names (Windows) left alone
+    },
+    # Window opacity (Linux, Hyprland; see wm_opacity.py). Off = Omarchy's own.
+    "opacity": {
+        "enabled": False,
+        "active": 1.0,  # every window, focused
+        "inactive": 1.0,  # every window, not focused
+        "terminal": 1.0,  # terminal windows, text included
+        "terminal_bg": 1.0,  # terminal background only (the text stays solid)
     },
 }
 
@@ -254,6 +262,7 @@ def load_config():
         keys.update(raw["keys"])
     cfg["keys"] = keys
     cfg["auto"] = clean_auto(raw.get("auto"))
+    cfg["opacity"] = clean_opacity(raw.get("opacity"))
 
     layouts = []
     for entry in (raw.get("layouts") or [])[:MAX_LAYOUTS]:
@@ -294,6 +303,57 @@ def clean_auto(raw):
     if isinstance(raw.get("exclude"), list):
         auto["exclude"] = [str(x).strip()[:100] for x in raw["exclude"] if str(x).strip()][:50]
     return auto
+
+
+OPACITY_KEYS = ("active", "inactive", "terminal", "terminal_bg")
+
+
+def parse_opacity(value) -> float:
+    """0.1..1, or a percentage (10..100)."""
+    v = float(str(value).strip().rstrip("%"))
+    if not math.isfinite(v):
+        raise ValueError("opacity must be a number")
+    if v > 1:
+        v /= 100
+    if not 0.1 <= v <= 1:
+        raise ValueError("opacity must be 0.1..1 (or 10..100%)")
+    return round(v, 2)
+
+
+def clean_opacity(raw):
+    op = dict(DEFAULT_CONFIG["opacity"])
+    if not isinstance(raw, dict):
+        return op
+    op["enabled"] = raw.get("enabled") is True
+    for key in OPACITY_KEYS:
+        try:
+            op[key] = parse_opacity(raw[key])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return op
+
+
+def set_opacity(changes: dict) -> list:
+    """Change opacity options in layouts.json and apply them (Linux)."""
+    if IS_WINDOWS:
+        raise ValueError("window opacity is for Hyprland (Linux)")
+    for key, value in changes.items():
+        if key == "enabled":
+            changes[key] = bool(value)
+        elif key in OPACITY_KEYS:
+            changes[key] = parse_opacity(value)
+        else:
+            raise ValueError(f"unknown opacity option '{key}'")
+
+    def change(raw):
+        op = raw.get("opacity") if isinstance(raw.get("opacity"), dict) else {}
+        op.update(changes)
+        raw["opacity"] = op
+
+    if changes:
+        edit_layouts(change)
+    import wm_opacity
+    return wm_opacity.apply(load_config()["opacity"], Hyprland().mode() == "lua")
 
 
 def load_state():
@@ -2122,6 +2182,13 @@ USAGE = """usage: w-manager <command>
   auto on-close on|off        close the gap a closed window leaves
   auto exclude [class ...]    apps auto arrange leaves alone (none = clear)
   auto now                    auto arrange the active workspace now
+  opacity [status]            (Linux) window opacity settings
+  opacity on|off              W_Manager sets the opacity (off = Omarchy's own)
+  opacity windows <a> [<i>]   every window, focused [and not focused]: 0.1..1 or 10..100
+  opacity terminal <v>        terminal windows, the text fades too
+  opacity terminal-bg <v>     terminal background only, the text stays solid
+  opacity reset               every value back to 1 (solid)
+  opacity apply               write the rules and terminal configs again
   watch                       (Linux) listen to Hyprland and auto arrange
   daemon                      (Windows) hotkeys, tray icon and auto arrange
   stop                        (Windows) stop the running daemon
@@ -2178,6 +2245,34 @@ def run_action(argv):
         a = load_config()["auto"]
         print(f"{'on' if a['enabled'] else 'off'}, mode {a['mode']}, steps {' '.join(a['steps'])}, "
               f"on close {'on' if a['on_close'] else 'off'}, exclude {', '.join(a['exclude']) or '-'}")
+        return
+    if cmd == "opacity":
+        sub = (args or ["status"])[0]
+        usage = ("w-manager: opacity on|off | windows <active> [inactive] | terminal <v> | "
+                 "terminal-bg <v> | reset | apply | status")
+        try:
+            notes = None
+            if sub in ("on", "off") and len(args) == 1:
+                notes = set_opacity({"enabled": sub == "on"})
+            elif sub == "windows" and len(args) in (2, 3):
+                notes = set_opacity({"active": args[1], "inactive": args[-1]})
+            elif sub in ("terminal", "terminal-text") and len(args) == 2:
+                notes = set_opacity({"terminal": args[1]})
+            elif sub in ("terminal-bg", "terminal_bg", "terminal-background") and len(args) == 2:
+                notes = set_opacity({"terminal_bg": args[1]})
+            elif sub == "reset" and len(args) == 1:
+                notes = set_opacity({k: 1.0 for k in OPACITY_KEYS})
+            elif sub == "apply" and len(args) == 1:
+                notes = set_opacity({})
+            elif sub != "status":
+                raise SystemExit(usage)
+        except ValueError as e:
+            raise SystemExit(f"w-manager: {e}")
+        for note in notes or []:
+            print(f"w-manager: {note}", file=sys.stderr)
+        o = load_config()["opacity"]
+        print(f"{'on' if o['enabled'] else 'off'}, windows {o['active']:g} / {o['inactive']:g}, "
+              f"terminal {o['terminal']:g}, terminal background {o['terminal_bg']:g}")
         return
     if cmd == "set":
         if len(args) != 2 or args[0] not in ("gap", "notify", "tray"):
@@ -2253,7 +2348,7 @@ def run_action(argv):
         active = active_layout(cfg, st)["id"]
         print(json.dumps({"active": active, "layouts": cfg["layouts"], "version": VERSION,
                           "gap": cfg.get("gap"), "notify": bool(cfg.get("notify", True)),
-                          "keys": cfg.get("keys"), "auto": cfg["auto"],
+                          "keys": cfg.get("keys"), "auto": cfg["auto"], "opacity": cfg["opacity"],
                           "full": FULL_LAYOUT}, ensure_ascii=False))
         return
 

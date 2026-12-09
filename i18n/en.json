@@ -86,5 +86,15 @@
   "mon.help.omarchy": "Saved per monitor where the Omarchy monitor panel keeps its settings; they win over monitors.lua.",
   "mon.help.conf": "Saved in ~/.config/hypr/w-manager-monitors.conf (sourced from w-manager.conf).",
   "mon.help.windows": "Saved in Windows. The scale stays in Windows' own display settings.",
-  "mon.help.none": "Applied now, but not saved: put the monitor rules in your Hyprland config to keep them."
+  "mon.help.none": "Applied now, but not saved: put the monitor rules in your Hyprland config to keep them.",
+  "section.opacity": "Window opacity",
+  "opacity.enabled": "Set the opacity of windows",
+  "opacity.enabled.help": "Off leaves it to Omarchy (Opaque / Transparent / Glassy).",
+  "opacity.active": "Focused window",
+  "opacity.inactive": "Other windows",
+  "opacity.terminal": "Terminal and text",
+  "opacity.terminal_bg": "Terminal background",
+  "opacity.percent": "%1%",
+  "opacity.help": "Terminal and text fades the whole terminal window, text included. Terminal background fades only the background (kitty, Alacritty, Ghostty, foot), the text stays solid. Full screen windows stay solid.",
+  "opacity.reset": "Back to solid"
 }

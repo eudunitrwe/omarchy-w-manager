@@ -89,5 +89,15 @@
   "mon.help.omarchy": "Se salvează pentru fiecare monitor acolo unde își ține setările panoul de monitoare Omarchy; au prioritate față de monitors.lua.",
   "mon.help.conf": "Se salvează în ~/.config/hypr/w-manager-monitors.conf (inclus din w-manager.conf).",
   "mon.help.windows": "Se salvează în Windows. Scalarea rămâne în setările de afișaj ale Windows.",
-  "mon.help.none": "Se aplică acum, dar nu se salvează: pune regulile de monitor în configurația Hyprland ca să rămână."
+  "mon.help.none": "Se aplică acum, dar nu se salvează: pune regulile de monitor în configurația Hyprland ca să rămână.",
+  "section.opacity": "Opacitate ferestre",
+  "opacity.enabled": "Setează opacitatea ferestrelor",
+  "opacity.enabled.help": "Oprit lasă opacitatea în seama Omarchy (Opac / Transparent / Sticlă).",
+  "opacity.active": "Fereastra activă",
+  "opacity.inactive": "Celelalte ferestre",
+  "opacity.terminal": "Terminal și text",
+  "opacity.terminal_bg": "Fundal terminal",
+  "opacity.percent": "%1%",
+  "opacity.help": "„Terminal și text” estompează toată fereastra terminalului, inclusiv textul. „Fundal terminal” estompează doar fundalul (kitty, Alacritty, Ghostty, foot), textul rămâne clar. Ferestrele pe tot ecranul rămân opace.",
+  "opacity.reset": "Înapoi la opac"
 }

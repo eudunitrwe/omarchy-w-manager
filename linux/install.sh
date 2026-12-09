@@ -211,6 +211,8 @@ ln -sfn "$app/w_manager.py" "$bin"
 install -Dm644 "$here/w-manager.conf" "$keys_conf"
 # The monitors file the settings write; sourced from w-manager.conf, so it has to exist.
 [[ -f "$hypr_dir/w-manager-monitors.conf" ]] || : >"$hypr_dir/w-manager-monitors.conf"
+# The same for the opacity rules.
+[[ -f "$hypr_dir/w-manager-opacity.conf" ]] || : >"$hypr_dir/w-manager-opacity.conf"
 say "Installed $app (command: $bin)"
 say "Installed $keys_conf"
 

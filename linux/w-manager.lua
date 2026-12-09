@@ -34,4 +34,7 @@ end
 
 -- The W_Manager panel in the bar.
 o.bind("SUPER + ALT + Z", "W_Manager panel", { panel = "yuki.w-manager" })
+
+-- Window opacity set in the W_Manager panel.
+pcall(dofile, os.getenv("HOME") .. "/.config/hypr/w-manager-opacity.lua")
 -- <<< W_Manager keys

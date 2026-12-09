@@ -49,6 +49,8 @@ Panel {
   // Auto arrange options (layouts.json "auto"), as `w-manager status` reports them.
   property var auto: ({ enabled: true, mode: "count", steps: ["halves", "halves", "thirds", "grid"], on_close: true, exclude: [] })
   property string fullName: "Maximized"
+  // Window opacity (layouts.json "opacity"). Not named "opacity": every Item has one.
+  property var opacityCfg: ({ enabled: false, active: 1, inactive: 1, terminal: 1, terminal_bg: 1 })
 
   readonly property var activeLayout: {
     for (var i = 0; i < layouts.length; i++) if (layouts[i].id === activeId) return layouts[i]
@@ -86,6 +88,25 @@ Panel {
     }
     if (Array.isArray(a.exclude)) out.exclude = a.exclude.filter(function(x) { return typeof x === "string" }).slice(0, 50).map(function(x) { return x.slice(0, 100) })
     return out
+  }
+
+  function cleanOpacity(o) {
+    var out = { enabled: false, active: 1, inactive: 1, terminal: 1, terminal_bg: 1 }
+    if (!o || typeof o !== "object") return out
+    out.enabled = o.enabled === true
+    ;["active", "inactive", "terminal", "terminal_bg"].forEach(function(k) {
+      var v = Number(o[k])
+      if (isFinite(v) && v >= 0.1 && v <= 1) out[k] = v
+    })
+    return out
+  }
+
+  // A slider let go: the value in percent for that opacity option.
+  function setOpacity(key, percent) {
+    var v = String(Math.round(percent))
+    if (key === "active") run(["opacity", "windows", v, String(Math.round(root.opacityCfg.inactive * 100))])
+    else if (key === "inactive") run(["opacity", "windows", String(Math.round(root.opacityCfg.active * 100)), v])
+    else run(["opacity", key === "terminal_bg" ? "terminal-bg" : "terminal", v])
   }
 
   // Layouts an auto step can use: every layout plus "full" (maximized).
@@ -163,6 +184,7 @@ Panel {
           root.activeId = typeof data.active === "string" ? data.active : ""
           if (typeof data.version === "string" && /^\d+\.\d+\.\d+$/.test(data.version)) root.version = data.version
           root.auto = root.cleanAuto(data.auto)
+          root.opacityCfg = root.cleanOpacity(data.opacity)
         } catch (e) {}
       }
     }
@@ -798,6 +820,119 @@ Panel {
               opacity: 0.55
               font.family: root.bar.fontFamily
               font.pixelSize: Style.font.caption
+            }
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
+
+        // ---------- Window opacity ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(6)
+
+          PanelSectionHeader {
+            text: strings.t("section.opacity")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+
+          Toggle {
+            width: parent.width
+            label: strings.t("opacity.enabled")
+            description: strings.t("opacity.enabled.help")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            checked: root.opacityCfg.enabled
+            onClicked: root.run(["opacity", root.opacityCfg.enabled ? "off" : "on"])
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.opacityCfg.enabled
+
+            Repeater {
+              model: [
+                { key: "active", label: "opacity.active" },
+                { key: "inactive", label: "opacity.inactive" },
+                { key: "terminal", label: "opacity.terminal" },
+                { key: "terminal_bg", label: "opacity.terminal_bg" }
+              ]
+
+              Item {
+                id: opacityRow
+                required property var modelData
+                required property int index
+                width: parent.width
+                implicitHeight: Math.max(opacityLabel.implicitHeight, opacitySlider.implicitHeight)
+                  + (index === 2 ? Style.space(8) : 0)
+
+                Text {
+                  id: opacityLabel
+                  anchors.left: parent.left
+                  anchors.bottom: parent.bottom
+                  anchors.bottomMargin: (opacitySlider.height - height) / 2
+                  width: Style.space(118)
+                  textFormat: Text.PlainText
+                  text: strings.t(opacityRow.modelData.label)
+                  color: root.bar.foreground
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+
+                PanelSlider {
+                  id: opacitySlider
+                  bar: root.bar
+                  anchors.left: opacityLabel.right
+                  anchors.right: opacityValue.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.bottom: parent.bottom
+                  minimum: 10
+                  maximum: 100
+                  step: 5
+                  integer: true
+                  value: Math.round(root.opacityCfg[opacityRow.modelData.key] * 100)
+                  onReleased: function(v) { root.setOpacity(opacityRow.modelData.key, v) }
+                }
+
+                Text {
+                  id: opacityValue
+                  anchors.right: parent.right
+                  anchors.verticalCenter: opacitySlider.verticalCenter
+                  width: Style.space(40)
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: strings.t("opacity.percent").arg(Commons.I18n.formatNumber(Math.round(opacitySlider.liveValue)))
+                  color: root.bar.foreground
+                  opacity: 0.7
+                  font.family: root.bar.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("opacity.help")
+              wrapMode: Text.Wrap
+              color: root.bar.foreground
+              opacity: 0.55
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Button {
+              width: parent.width
+              iconText: "󰑓"
+              text: strings.t("opacity.reset")
+              fontSize: Style.font.bodySmall
+              foreground: root.bar.foreground
+              fontFamily: root.bar.fontFamily
+              bordered: true
+              onClicked: root.run(["opacity", "reset"])
             }
           }
         }

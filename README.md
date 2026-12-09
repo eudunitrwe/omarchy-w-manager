@@ -67,6 +67,25 @@ Who listens for new windows: on Omarchy the bar widget keeps `w-manager watch`
 running; on Arch `w-manager.conf` starts it (`exec-once`); on Windows it is part
 of the daemon. Only one listener runs per session.
 
+## Window opacity (Linux)
+
+Off by default (Omarchy's own Opaque / Transparent / Glassy applies). Switched
+on in the panel's **Window opacity** section, W_Manager sets:
+
+- **Focused window** / **Other windows**: every window, through a Hyprland rule.
+- **Terminal and text**: terminal windows alone; the whole window fades, text included.
+  Unfocused terminals dim by the same share as the other windows.
+- **Terminal background**: only the terminal's background (kitty, Alacritty,
+  Ghostty, foot), so the text stays solid.
+
+Full screen windows stay solid. The rules go to `~/.config/hypr/w-manager-opacity.lua`
+(or `.conf`), loaded from the W_Manager block, and Hyprland reloads; the terminal
+backgrounds go into each terminal's config in `~/.config` between
+`# >>> W_Manager opacity` and `# <<< W_Manager opacity`, taken out again when
+opacity is switched off. From a terminal: `w-manager opacity on|off`,
+`w-manager opacity windows 90 80`, `w-manager opacity terminal 95`,
+`w-manager opacity terminal-bg 80`, `w-manager opacity reset`.
+
 ## Tray icon and settings
 
 | Platform | Tray icon | Settings |
