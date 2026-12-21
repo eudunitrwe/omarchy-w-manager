@@ -64,7 +64,7 @@ W_Manager is an Omarchy shell plugin (bar widget `eudunitrwe.w-manager`).
 
 Requirements: Omarchy 4.5 or newer (Hyprland with the Lua config) and
 `python3`, which Omarchy already ships. Nothing else is installed. The plugin
-changes no file of yours on its own: the keys are added by step 3 below, and the
+changes no file of yours on its own: the command and the keys are added by step 2 below, and the
 optional window opacity writes its own marked files only when you switch it on
 (see [Window opacity](#window-opacity-omarchy)).
 
@@ -72,14 +72,18 @@ optional window opacity writes its own marked files only when you switch it on
 # 1. Add the plugin and put it on the bar (it goes into the tray)
 omarchy plugin add https://github.com/eudunitrwe/omarchy-w-manager.git --enable
 
-# 2. The w-manager command, used by the keys
-mkdir -p ~/.local/bin
-ln -sf ~/.config/omarchy/plugins/eudunitrwe.w-manager/bin/w_manager.py ~/.local/bin/w-manager
-
-# 3. The Alt keys
-cat ~/.config/omarchy/plugins/eudunitrwe.w-manager/linux/omarchy-bindings.lua >> ~/.config/hypr/bindings.lua
-hyprctl reload
+# 2. The w-manager command (used by the keys) and the Alt keys; reloads Hyprland
+~/.config/omarchy/plugins/eudunitrwe.w-manager/linux/omarchy-setup.sh
 ```
+
+Step 2 adds `~/.local/bin/w-manager` (a link to the plugin's `bin/w_manager.py`)
+and the keys as one marked block in `~/.config/hypr/bindings.lua` (backup made
+first). It is safe to run again, also to bring the keys up to date after an
+update: the block is replaced in place, never added twice, and a block added by
+hand from an earlier version is turned into the marked one. It changes nothing
+when `~/.local/bin/w-manager` is something else (another program, or the
+standalone install from `linux/install.sh`), when the W_Manager keys were
+edited by hand, or when `bindings.lua` changes while it runs.
 
 Open the settings with a click on
 the tray icon or Super + Alt + Z. Updates: *Update now* in the panel, or
@@ -92,12 +96,11 @@ the tray icon or Super + Alt + Z. Updates: *Update now* in the panel, or
 w-manager opacity off
 w-manager titlebars on
 
-# 2. Take the W_Manager block out of ~/.config/hypr/bindings.lua, then
-hyprctl reload
+# 2. The keys and the command (only if they are W_Manager's); reloads Hyprland
+~/.config/omarchy/plugins/eudunitrwe.w-manager/linux/omarchy-setup.sh --uninstall
 
-# 3. The plugin and the command
+# 3. The plugin
 omarchy plugin remove eudunitrwe.w-manager
-rm ~/.local/bin/w-manager
 
 # 4. Optional: your layouts and state
 rm -rf ~/.config/w-manager ~/.local/state/w-manager
@@ -298,8 +301,8 @@ From the CLI: `w-manager layout add "Code" "cols 65 35"`, `w-manager layout remo
 
 Install: see [Omarchy](#omarchy) above.
 
-- `~/.local/bin/w-manager` → `bin/w_manager.py`
-- keys in `~/.config/hypr/bindings.lua` (W_Manager block)
+- `~/.local/bin/w-manager` → `bin/w_manager.py` (by `linux/omarchy-setup.sh`)
+- keys in `~/.config/hypr/bindings.lua` (the marked W_Manager block)
 - this folder is the bar widget `eudunitrwe.w-manager` (`~/.config/omarchy/plugins/eudunitrwe.w-manager`),
   in the bar's tray: left click opens the settings panel, right click = next
   layout, middle click = arrange. Super + Alt + Z opens it from the keyboard.
