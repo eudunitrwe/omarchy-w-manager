@@ -50,7 +50,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.13.0"
+VERSION = "2.13.1"
 REPO = "eudunitrwe/omarchy-w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
