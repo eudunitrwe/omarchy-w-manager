@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "eudunitrwe.w-manager",
+  "name": "W_Manager",
+  "version": "2.13.0",
+  "author": "eudunitrwe",
+  "license": "MIT",
+  "description": "Zone window layouts with Alt keys, auto arrange of new windows, Alt+R back to normal size, monitor settings (resolution, Hz, scale, rotation, position), updates from GitHub; the same tool runs on plain Arch and Windows.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "W_Manager",
+    "description": "Tray icon whose panel is the W_Manager settings: layouts, shortcuts and updates.",
+    "category": "Windows",
+    "aliases": [
+      "w-manager",
+      "layout",
+      "zones",
+      "snap",
+      "tiling",
+      "windows"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "tray"
+  }
+}

@@ -1,0 +1,178 @@
+#!/bin/bash
+# W_Manager — install on Arch (or any Linux) running Hyprland configured with
+# hyprland.conf. Per user, no root:
+#
+#   ~/.local/share/w-manager/                 the program (bin/*.py)
+#   ~/.local/bin/w-manager                    command, links to the program
+#   ~/.config/hypr/w-manager.conf             the keys + tray and auto arrange autostart, sourced from hyprland.conf
+#   ~/.local/share/applications/w-manager.desktop   "W_Manager settings" in the app launcher
+#   ~/.config/w-manager/layouts.json          the layouts (kept on uninstall)
+#
+# Usage: linux/install.sh            install or update (also used by the in-app updater)
+#        linux/install.sh --uninstall
+#
+# On Omarchy (hyprland.lua) use the repository as the bar plugin instead; see README.
+
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+hypr_dir="$config_home/hypr"
+hypr_conf="$hypr_dir/hyprland.conf"
+keys_conf="$hypr_dir/w-manager.conf"
+app="$data_home/w-manager"
+bin="$HOME/.local/bin/w-manager"
+desktop="$data_home/applications/w-manager.desktop"
+source_line="source = ~/.config/hypr/w-manager.conf"
+marker="# W_Manager"
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
+die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+hyprland_running() { [[ -z ${W_MANAGER_NO_RELOAD:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; }
+
+reload_hyprland() {
+  hyprland_running || return 0
+  hyprctl reload >/dev/null
+  local errors
+  errors=$(hyprctl configerrors 2>/dev/null | grep -v '^\s*$' || true)
+  if [[ -n $errors ]]; then
+    warn "Hyprland reports config errors:"
+    printf '%s\n' "$errors" >&2
+  else
+    say "Hyprland reloaded, no config errors."
+  fi
+}
+
+stop_tray() {
+  [[ -n ${W_MANAGER_NO_RELOAD:-} ]] && return 0
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -f "(w_manager\.py|/w-manager) (tray|watch)( |$)" || true); do
+    [[ $pid != "$$" ]] && kill "$pid" 2>/dev/null || true
+  done
+}
+
+backup() { cp -- "$1" "$1.bak.$(date +%s)"; }
+
+# Remove the given exact lines from hyprland.conf, keeping a backup.
+drop_lines() {
+  [[ -f $hypr_conf ]] || return 0
+  local line found=0
+  for line in "$@"; do grep -qxF -- "$line" "$hypr_conf" && found=1; done
+  ((found)) || return 0
+  backup "$hypr_conf"
+  local args=()
+  for line in "$@"; do args+=(-e "$line"); done
+  grep -vxF "${args[@]}" "$hypr_conf" > "$hypr_conf.tmp" || true
+  cat "$hypr_conf.tmp" > "$hypr_conf" && rm -f "$hypr_conf.tmp"
+}
+
+uninstall() {
+  stop_tray
+  rm -f -- "$bin" "$keys_conf" "$desktop"
+  rm -rf -- "$app"
+  drop_lines "$source_line" "$marker"
+  reload_hyprland
+  say "W_Manager removed. Your layouts stay in ~/.config/w-manager/."
+}
+
+if [[ ${1:-} == "--uninstall" ]]; then
+  uninstall
+  exit 0
+fi
+[[ $# -eq 0 ]] || die "usage: $0 [--uninstall]"
+
+# ---- checks
+command -v python3 >/dev/null || die "python3 is missing: sudo pacman -S python"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python 3.8 or newer is needed"
+command -v hyprctl >/dev/null || die "hyprctl is missing: W_Manager needs Hyprland (sudo pacman -S hyprland)"
+gui=1
+python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null || {
+  gui=0
+  warn "PyGObject or GTK 4 is missing, so there is no tray icon or settings window yet (the keys work):"
+  warn "  sudo pacman -S python-gobject gtk4"
+}
+command -v notify-send >/dev/null || warn "notify-send is missing; layout changes will not show a notification (sudo pacman -S libnotify)"
+
+if [[ ! -f $hypr_conf ]]; then
+  if [[ -f $hypr_dir/hyprland.lua ]]; then
+    die "This Hyprland is configured in Lua ($hypr_dir/hyprland.lua). On Omarchy, use the repository as the bar plugin (see README); otherwise add the keys from linux/w-manager.conf to your Lua config by hand."
+  fi
+  die "No $hypr_conf found. Start Hyprland once so it creates one, then run this again."
+fi
+
+# ---- install
+stop_tray
+rm -rf -- "$app"
+mkdir -p "$app" "$(dirname "$bin")"
+install -m644 "$repo"/bin/*.py "$app"/
+chmod 755 "$app/w_manager.py"
+install -m644 "$repo/LICENSE" "$repo/README.md" "$app"/
+ln -sfn "$app/w_manager.py" "$bin"
+install -Dm644 "$here/w-manager.conf" "$keys_conf"
+# The monitors file the settings write; sourced from w-manager.conf, so it has to exist.
+[[ -f "$hypr_dir/w-manager-monitors.conf" ]] || : >"$hypr_dir/w-manager-monitors.conf"
+say "Installed $app (command: $bin)"
+say "Installed $keys_conf"
+
+mkdir -p "$(dirname "$desktop")"
+cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=W_Manager settings
+Comment=Window zone layouts, keys and updates
+Exec=$bin settings --gtk
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;Utility;
+StartupWMClass=io.github.eudunitrwe.WManager
+EOF
+say "Added \"W_Manager settings\" to the app launcher"
+
+if grep -qxF "$source_line" "$hypr_conf"; then
+  say "hyprland.conf already sources the keys."
+else
+  backup "$hypr_conf"
+  printf '\n%s\n%s\n' "$marker" "$source_line" >> "$hypr_conf"
+  say "Added to hyprland.conf: $source_line (backup next to it)"
+fi
+
+# Keys the user already binds elsewhere would fire twice or not at all.
+conflicts=$(grep -nE '^\s*bind[a-z]*\s*=\s*ALT\s*((SHIFT|CTRL)\s*)?,\s*(left|right|up|down|F|Q|M|L|A|Tab|code:1[0-8])\s*,' \
+  "$hypr_conf" 2>/dev/null || true)
+if [[ -n $conflicts ]]; then
+  warn "hyprland.conf already binds some of the same keys; remove or change these lines:"
+  printf '%s\n' "$conflicts" >&2
+fi
+
+# Moves 1.x settings over and creates layouts.json with the defaults if needed.
+layouts=$("$bin" config)
+say "Layouts: $layouts"
+
+reload_hyprland
+
+# exec-once only runs when Hyprland starts, so start the tray icon and the
+# auto arrange listener now.
+if hyprland_running; then
+  setsid -f "$bin" watch >/dev/null 2>&1 < /dev/null || true
+  say "Auto arrange started (new windows fill the zones from the left; switch it off in the settings)."
+fi
+if ((gui)) && hyprland_running; then
+  setsid -f "$bin" tray --autostart >/dev/null 2>&1 < /dev/null || true
+  say "Tray icon started."
+fi
+
+cat <<EOF
+
+Keys: Alt+arrows zones, Alt+F full screen, Alt+Q close, Alt+M / Alt+Shift+M
+minimize / bring back, Alt+L / Alt+Shift+L layouts, Alt+A arrange,
+Alt+Shift+1..9 zone N, Alt+Ctrl+arrows / Alt+Tab focus a window on any monitor. Click the tray icon (or "W_Manager settings" in the
+launcher) for layouts, options and updates.
+EOF
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) warn "~/.local/bin is not on your PATH, so type ~/.local/bin/w-manager in a terminal (the keys work either way)." ;;
+esac
