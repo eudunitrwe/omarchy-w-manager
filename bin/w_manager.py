@@ -45,6 +45,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -2439,9 +2440,12 @@ def opacity_cli(args) -> None:
 # token saved in the settings (state dir, github-token), or the GitHub CLI's
 # (`gh auth token`). How the
 # update is applied depends on how this copy was installed:
-#   git checkout (Omarchy plugin)   git pull --ff-only
-#   Windows installer               download Setup.exe and run it silently
-#   linux/install.sh copy           download the source and run its install.sh
+#   git checkout (Omarchy plugin)   omarchy plugin update (fast-forward + validation)
+#   Windows installer               the release's W_Manager-Setup-<v>.exe, checked
+#                                   against its SHA-256, staged in a private new
+#                                   directory and run silently
+#   linux/install.sh copy           the release's w-manager-<v>.tar.gz, checked the
+#                                   same way, and its linux/install.sh run
 
 MAX_DOWNLOAD = 64 * 1024 * 1024
 
@@ -2618,7 +2622,8 @@ def update_check() -> dict:
     latest = parse_version(tag)
     if not latest:
         raise UpdateError(f"unexpected release tag '{tag[:40]}'")
-    assets = [{"name": str(a.get("name", "")), "url": str(a.get("url", "")), "size": int(a.get("size") or 0)}
+    assets = [{"name": str(a.get("name", "")), "url": str(a.get("url", "")), "size": int(a.get("size") or 0),
+               "digest": str(a.get("digest") or "")}
               for a in data.get("assets") or [] if isinstance(a, dict)]
     return {
         "current": VERSION,
@@ -2639,66 +2644,106 @@ def update_method() -> str:
     return "windows" if IS_WINDOWS else "linux"
 
 
+PLUGIN_ID = "eudunitrwe.w-manager"
+
+
+def _release_asset(info: dict, name: str) -> tuple:
+    """The release asset named exactly for this version, and its SHA-256 as
+    GitHub recorded it when the asset was uploaded. An asset without a digest
+    is refused: nothing is run that cannot be checked byte for byte."""
+    asset = next((a for a in info["assets"] if a["name"] == name), None)
+    if not asset or not asset["url"].startswith(f"https://api.github.com/repos/{REPO}/releases/assets/"):
+        raise UpdateError(f"the release {info['tag']} has no {name}")
+    m = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest", ""))
+    if not m:
+        raise UpdateError(f"the release asset {asset['name']} has no SHA-256 digest to check it against")
+    return asset, m.group(1)
+
+
+def _download_verified(asset: dict, digest: str) -> bytes:
+    import hashlib
+    import hmac
+    data = _http(asset["url"], "application/octet-stream", MAX_DOWNLOAD)
+    if asset["size"] and len(data) != asset["size"]:
+        raise UpdateError(f"{asset['name']}: downloaded {len(data)} bytes, the release lists {asset['size']}")
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
+        raise UpdateError(f"{asset['name']}: SHA-256 does not match the release; not installing it")
+    return data
+
+
+def _write_private(directory: str, name: str, data: bytes) -> str:
+    """Write into a directory only this user can use, failing if the file is
+    already there (O_EXCL), so nothing else can swap it before it runs."""
+    path = os.path.join(directory, name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return path
+
+
 def update_install(info: dict | None = None) -> str:
     """Apply the latest release. Returns a short message. Raises UpdateError."""
     info = info or update_check()
     method = info["method"]
     if method == "git":
+        # A git copy is an Omarchy plugin: Omarchy's own plugin updater applies
+        # it (fast-forward, manifest validation, rollback, shell reload).
         root = os.path.dirname(app_dir())
+        plugins = os.path.realpath(os.path.expanduser("~/.config/omarchy/plugins"))
+        if os.path.realpath(root) != os.path.join(plugins, PLUGIN_ID) or not shutil.which("omarchy-plugin-update"):
+            raise UpdateError(f"{root} is a git checkout; update it with git yourself")
         if not info["newer"]:
             return "already up to date"
-        dirty = _git(root, "status", "--porcelain", "--untracked-files=no")
-        if dirty.stdout.strip():
-            raise UpdateError(f"{root} has local changes; commit or stash them first")
-        out = _git(root, "merge", "--ff-only", _git_upstream(root))
+        out = subprocess.run(["omarchy-plugin-update", PLUGIN_ID, "--yes"], capture_output=True, text=True)
         if out.returncode != 0:
-            raise UpdateError("the update cannot be applied over this folder's own commits: "
-                              + (out.stderr or out.stdout).strip()[:300])
+            raise UpdateError((out.stderr or out.stdout).strip().replace("omarchy-plugin-update: ", "")[-400:])
         return f"updated to {info['latest']}"
     if not info["newer"]:
         return "already up to date"
 
     import tempfile
     if method == "windows":
-        asset = next((a for a in info["assets"] if re.fullmatch(r"W_Manager-Setup-[\d.]+\.exe", a["name"])), None)
-        if not asset or not asset["url"].startswith(f"https://api.github.com/repos/{REPO}/releases/assets/"):
-            raise UpdateError("the release has no Windows installer")
-        data = _http(asset["url"], "application/octet-stream", MAX_DOWNLOAD)
+        asset, digest = _release_asset(info, f"W_Manager-Setup-{info['latest']}.exe")
+        data = _download_verified(asset, digest)
         if not data.startswith(b"MZ"):
             raise UpdateError("the download is not a Windows program")
-        path = os.path.join(tempfile.gettempdir(), asset["name"])
-        with open(path, "wb") as f:
-            f.write(data)
+        # mkdtemp makes a new directory with a random name that only this user
+        # can open; the installer is created inside it, never overwritten.
+        work = tempfile.mkdtemp(prefix="w-manager-update-")
+        path = _write_private(work, asset["name"], data)
         # The installer stops this copy, replaces the files and starts the new one.
         spawn_detached([path, "/S"])
         return f"installing {info['latest']}"
 
-    # linux/install.sh copy: fetch the tagged source and run its installer.
+    # linux/install.sh copy: the release's source archive, checked against its
+    # digest, unpacked privately, and its installer run.
     import tarfile
-    data = _http(f"https://api.github.com/repos/{REPO}/tarball/{info['tag']}", "application/vnd.github+json",
-                 MAX_DOWNLOAD)
+    asset, digest = _release_asset(info, f"w-manager-{info['latest']}.tar.gz")
+    data = _download_verified(asset, digest)
     work = tempfile.mkdtemp(prefix="w-manager-update-")
-    archive = os.path.join(work, "source.tar.gz")
-    with open(archive, "wb") as f:
-        f.write(data)
-    src = os.path.join(work, "src")
-    os.makedirs(src)
-    with tarfile.open(archive) as tar:
-        try:
-            tar.extractall(src, filter="data")
-        except TypeError:  # Python < 3.12 has no filter; reject unsafe members ourselves
-            for m in tar.getmembers():
-                target = os.path.realpath(os.path.join(src, m.name))
-                if not target.startswith(os.path.realpath(src) + os.sep) or m.issym() or m.islnk() or m.isdev():
-                    raise UpdateError("unsafe file in the downloaded archive")
-            tar.extractall(src)
-    tops = os.listdir(src)
-    installer = os.path.join(src, tops[0], "linux", "install.sh") if len(tops) == 1 else ""
-    if not os.path.isfile(installer):
-        raise UpdateError("the downloaded source has no linux/install.sh")
-    out = subprocess.run(["bash", installer], capture_output=True, text=True)
-    if out.returncode != 0:
-        raise UpdateError("install.sh failed: " + (out.stderr or out.stdout).strip()[-400:])
+    try:
+        archive = _write_private(work, "source.tar.gz", data)
+        src = os.path.join(work, "src")
+        os.mkdir(src, 0o700)
+        with tarfile.open(archive) as tar:
+            try:
+                tar.extractall(src, filter="data")
+            except TypeError:  # Python < 3.12 has no filter; reject unsafe members ourselves
+                for m in tar.getmembers():
+                    target = os.path.realpath(os.path.join(src, m.name))
+                    if not target.startswith(os.path.realpath(src) + os.sep) or m.issym() or m.islnk() or m.isdev():
+                        raise UpdateError("unsafe file in the downloaded archive")
+                tar.extractall(src)
+        tops = os.listdir(src)
+        installer = os.path.join(src, tops[0], "linux", "install.sh") if len(tops) == 1 else ""
+        if not os.path.isfile(installer):
+            raise UpdateError("the downloaded source has no linux/install.sh")
+        out = subprocess.run(["bash", installer], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise UpdateError("install.sh failed: " + (out.stderr or out.stdout).strip()[-400:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return f"updated to {info['latest']}"
 
 

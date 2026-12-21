@@ -278,7 +278,9 @@ Panel {
 
   Process {
     id: updateInstallProc
-    command: root.cli.concat(["update", "install"])
+    // Omarchy's plugin updater applies it: fast-forward of this git folder,
+    // manifest validation with rollback, then a reload of the shell plugins.
+    command: ["omarchy", "plugin", "update", "eudunitrwe.w-manager", "--yes"]
     stderr: StdioCollector { id: updateErr; waitForEnd: true }
     onExited: function(code) {
       if (code === 0) {
@@ -286,7 +288,7 @@ Panel {
         root.refresh()
       } else {
         root.updateState = "failed"
-        root.updateMessage = String(updateErr.text || "").replace(/^w-manager: /, "").trim().slice(0, 300)
+        root.updateMessage = String(updateErr.text || "").replace(/^(omarchy-plugin-update|w-manager): /gm, "").trim().slice(0, 300)
       }
     }
   }

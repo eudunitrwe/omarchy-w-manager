@@ -55,26 +55,98 @@ stop_tray() {
   done
 }
 
-backup() { cp -- "$1" "$1.bak.$(date +%s)"; }
+# ---- ownership: only paths W_Manager put there are replaced or removed.
+# Anything else at one of these paths stops the install before it changes a thing.
+keys_header="# W_Manager — keys for Hyprland configured with hyprland.conf."
+desktop_class="StartupWMClass=io.github.eudunitrwe.WManager"
+owner_mark=".w-manager-install"
 
-# Remove the given exact lines from hyprland.conf, keeping a backup.
-drop_lines() {
-  [[ -f $hypr_conf ]] || return 0
-  local line found=0
-  for line in "$@"; do grep -qxF -- "$line" "$hypr_conf" && found=1; done
-  ((found)) || return 0
-  backup "$hypr_conf"
-  local args=()
-  for line in "$@"; do args+=(-e "$line"); done
-  grep -vxF "${args[@]}" "$hypr_conf" > "$hypr_conf.tmp" || true
-  cat "$hypr_conf.tmp" > "$hypr_conf" && rm -f "$hypr_conf.tmp"
+exists() { [[ -e $1 || -L $1 ]]; }
+
+owns_bin() { [[ -L $bin && $(readlink -- "$bin") == "$app/w_manager.py" ]]; }
+owns_keys() { [[ -f $keys_conf && ! -L $keys_conf ]] && [[ $(head -n1 -- "$keys_conf") == "$keys_header" ]]; }
+owns_desktop() { [[ -f $desktop && ! -L $desktop ]] && grep -qxF "$desktop_class" -- "$desktop"; }
+owns_app() {
+  [[ -d $app && ! -L $app ]] || return 1
+  [[ -f $app/$owner_mark ]] && return 0
+  # Older installs left no mark: accept one that holds only their files.
+  [[ -f $app/w_manager.py ]] || return 1
+  local f
+  for f in "$app"/* "$app"/.[!.]*; do
+    exists "$f" || continue
+    case ${f##*/} in
+      *.py | LICENSE | README.md | __pycache__) ;;
+      *) return 1 ;;
+    esac
+  done
 }
 
+# die unless every path is absent or W_Manager's own.
+check_owned() {
+  local bad=()
+  exists "$app" && ! owns_app && bad+=("$app")
+  exists "$bin" && ! owns_bin && bad+=("$bin")
+  exists "$keys_conf" && ! owns_keys && bad+=("$keys_conf")
+  exists "$desktop" && ! owns_desktop && bad+=("$desktop")
+  ((${#bad[@]} == 0)) && return 0
+  warn "These paths exist but were not installed by W_Manager, so nothing was changed:"
+  printf '  %s\n' "${bad[@]}" >&2
+  die "Move them away (or remove them) and run this again."
+}
+
+# One install or uninstall at a time.
+lock() {
+  local dir="${XDG_RUNTIME_DIR:-$data_home}"
+  mkdir -p -- "$dir"
+  exec 9>>"$dir/w-manager-install.lock"
+  flock -n 9 || die "Another W_Manager install is running."
+}
+
+# Put file $1 at $2 by an atomic rename in $2's folder; $3 is the ownership
+# test, run again right before the rename.
+place() {
+  local src=$1 dest=$2 owns=$3 mode=${4:-644} tmp
+  mkdir -p -- "$(dirname -- "$dest")"
+  tmp=$(mktemp -- "$dest.new.XXXXXX")
+  cat -- "$src" >"$tmp"
+  chmod "$mode" -- "$tmp"
+  if exists "$dest" && ! "$owns"; then rm -f -- "$tmp"; die "$dest changed while installing; it was left alone."; fi
+  mv -fT -- "$tmp" "$dest"
+}
+
+# Rewrite hyprland.conf through filter command "$@" (stdin -> stdout).
+# The file is read once; the result replaces it only if it is still exactly
+# what was read, so an edit made meanwhile is never lost. A symlinked
+# hyprland.conf (dotfiles) keeps its link: its target is rewritten.
+edit_hypr_conf() {
+  local target snap tmp
+  target=$(readlink -f -- "$hypr_conf")
+  snap=$(mktemp -- "$target.bak.$(date +%s).XXXXXX")
+  cp -p -- "$target" "$snap"
+  tmp=$(mktemp -- "$target.new.XXXXXX")
+  "$@" <"$snap" >"$tmp" || { rm -f -- "$tmp"; die "could not rewrite $hypr_conf"; }
+  chmod --reference="$snap" -- "$tmp"
+  if cmp -s -- "$snap" "$tmp"; then rm -f -- "$tmp" "$snap"; return 0; fi
+  if ! cmp -s -- "$snap" "$target"; then
+    rm -f -- "$tmp" "$snap"
+    die "$hypr_conf changed while installing; it was left alone. Run this again."
+  fi
+  mv -fT -- "$tmp" "$target"
+  say "Updated $hypr_conf (backup: $snap)"
+}
+
+filter_out_ours() { grep -vxF -e "$source_line" -e "$marker" || true; }
+append_ours() { cat; printf '\n%s\n%s\n' "$marker" "$source_line"; }
+
 uninstall() {
+  lock
+  check_owned
   stop_tray
-  rm -f -- "$bin" "$keys_conf" "$desktop"
-  rm -rf -- "$app"
-  drop_lines "$source_line" "$marker"
+  exists "$bin" && rm -f -- "$bin"
+  exists "$keys_conf" && rm -f -- "$keys_conf"
+  exists "$desktop" && rm -f -- "$desktop"
+  exists "$app" && rm -rf -- "$app"
+  [[ -f $hypr_conf ]] && grep -qxF -e "$source_line" -e "$marker" -- "$hypr_conf" && edit_hypr_conf filter_out_ours
   reload_hyprland
   say "W_Manager removed. Your layouts stay in ~/.config/w-manager/."
 }
@@ -89,6 +161,7 @@ fi
 command -v python3 >/dev/null || die "python3 is missing: sudo pacman -S python"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python 3.8 or newer is needed"
 command -v hyprctl >/dev/null || die "hyprctl is missing: W_Manager needs Hyprland (sudo pacman -S hyprland)"
+command -v flock >/dev/null || die "flock is missing (sudo pacman -S util-linux)"
 gui=1
 python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null || {
   gui=0
@@ -103,23 +176,49 @@ if [[ ! -f $hypr_conf ]]; then
   fi
   die "No $hypr_conf found. Start Hyprland once so it creates one, then run this again."
 fi
+[[ $(head -n1 -- "$here/w-manager.conf") == "$keys_header" ]] || die "$here/w-manager.conf is not W_Manager's keys file"
+
+lock
+check_owned
+
+# ---- stage: the new program is built and checked next to the old one, then
+# swapped in by renames, so a failed or interrupted install leaves the old one.
+mkdir -p -- "$data_home" "$(dirname -- "$bin")"
+stage=$(mktemp -d -- "$data_home/.w-manager.new.XXXXXX")
+chmod 755 -- "$stage"
+old=""
+cleanup() { rm -rf -- "$stage" ${old:+"$old"}; }
+trap cleanup EXIT
+install -m644 "$repo"/bin/*.py "$repo/LICENSE" "$repo/README.md" "$stage"/
+chmod 755 -- "$stage/w_manager.py"
+python3 -I -c 'import ast, sys
+for f in sys.argv[1:]:
+    ast.parse(open(f, encoding="utf-8").read(), f)' "$stage"/*.py || die "the new version does not parse; nothing was changed"
+: >"$stage/$owner_mark"
 
 # ---- install
 stop_tray
-rm -rf -- "$app"
-mkdir -p "$app" "$(dirname "$bin")"
-install -m644 "$repo"/bin/*.py "$app"/
-chmod 755 "$app/w_manager.py"
-install -m644 "$repo/LICENSE" "$repo/README.md" "$app"/
-ln -sfn "$app/w_manager.py" "$bin"
-install -Dm644 "$here/w-manager.conf" "$keys_conf"
+if exists "$app"; then
+  owns_app || die "$app changed while installing; it was left alone."
+  old=$(mktemp -u -- "$data_home/.w-manager.old.XXXXXX")
+  mv -T -- "$app" "$old"
+fi
+mv -T -- "$stage" "$app"
+
+link=$(mktemp -u -- "$bin.new.XXXXXX")
+ln -s -- "$app/w_manager.py" "$link"
+if exists "$bin" && ! owns_bin; then rm -f -- "$link"; die "$bin changed while installing; it was left alone."; fi
+mv -fT -- "$link" "$bin"
+
+place "$here/w-manager.conf" "$keys_conf" owns_keys
 # The monitors file the settings write; sourced from w-manager.conf, so it has to exist.
-[[ -f "$hypr_dir/w-manager-monitors.conf" ]] || : >"$hypr_dir/w-manager-monitors.conf"
+# noclobber: created only if missing, never truncated.
+(set -C; : >"$hypr_dir/w-manager-monitors.conf") 2>/dev/null || true
 say "Installed $app (command: $bin)"
 say "Installed $keys_conf"
 
-mkdir -p "$(dirname "$desktop")"
-cat > "$desktop" <<EOF
+desktop_src=$(mktemp)
+cat >"$desktop_src" <<EOF
 [Desktop Entry]
 Type=Application
 Name=W_Manager settings
@@ -128,16 +227,16 @@ Exec=$bin settings --gtk
 Icon=preferences-desktop
 Terminal=false
 Categories=Settings;Utility;
-StartupWMClass=io.github.eudunitrwe.WManager
+$desktop_class
 EOF
+place "$desktop_src" "$desktop" owns_desktop
+rm -f -- "$desktop_src"
 say "Added \"W_Manager settings\" to the app launcher"
 
-if grep -qxF "$source_line" "$hypr_conf"; then
+if grep -qxF -- "$source_line" "$hypr_conf"; then
   say "hyprland.conf already sources the keys."
 else
-  backup "$hypr_conf"
-  printf '\n%s\n%s\n' "$marker" "$source_line" >> "$hypr_conf"
-  say "Added to hyprland.conf: $source_line (backup next to it)"
+  edit_hypr_conf append_ours
 fi
 
 # Keys the user already binds elsewhere would fire twice or not at all.

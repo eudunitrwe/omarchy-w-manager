@@ -189,10 +189,25 @@ opens them from a terminal.
 ## Updates
 
 On Omarchy (a git copy of the repository) the settings follow the `main`
-branch: every commit pushed there is an update, with or without a release, and
-installing it fast-forwards this folder. On Arch and Windows they check the
-latest release of `github.com/eudunitrwe/omarchy-w-manager`: its source run through
-`linux/install.sh` on Arch, its Setup.exe run silently on Windows. From a terminal: `w-manager update check`, `w-manager update install`.
+branch: every commit pushed there is an update, with or without a release.
+*Update now* hands it to Omarchy's plugin updater (`omarchy plugin update
+eudunitrwe.w-manager`), which fast-forwards this folder, validates the manifest
+and rolls back if that fails. On Arch and Windows they check the latest release
+of `github.com/eudunitrwe/omarchy-w-manager` and install only its own assets,
+`w-manager-<version>.tar.gz` (run through its `linux/install.sh`) or
+`W_Manager-Setup-<version>.exe` (run silently), after checking each download
+against the SHA-256 GitHub records for the asset; a release without them, or a
+download that does not match, is refused. The download is staged in a new
+private folder. From a terminal: `w-manager update check`, `w-manager update install`.
+
+`linux/install.sh` replaces or removes only what it installed: a
+`~/.local/bin/w-manager`, `~/.local/share/w-manager`, `~/.config/hypr/w-manager.conf`
+or launcher entry that is someone else's stops it before it changes anything.
+The new copy is built and checked next to the old one, then swapped in, and
+`hyprland.conf` is rewritten only if nothing edited it while it ran.
+
+Releasing: `windows/build.sh` and `linux/dist.sh` build the two assets; upload
+both to the GitHub release.
 
 The repository is public, so no token is needed. A token is optional: it only
 raises GitHub's limit of 60 requests an hour. W_Manager uses, in order,
