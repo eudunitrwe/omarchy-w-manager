@@ -187,7 +187,22 @@ mkdir -p -- "$data_home" "$(dirname -- "$bin")"
 stage=$(mktemp -d -- "$data_home/.w-manager.new.XXXXXX")
 chmod 755 -- "$stage"
 old=""
-cleanup() { rm -rf -- "$stage" ${old:+"$old"}; }
+swapped=0
+# The previous copy goes only once the new one is in place. If the swap did
+# not finish, it is put back where it was.
+cleanup() {
+  if [[ -n $old ]] && exists "$old"; then
+    if ((swapped)); then
+      rm -rf -- "$old"
+    elif ! exists "$app"; then
+      mv -T -- "$old" "$app" && warn "The install failed; the previous W_Manager was put back." ||
+        warn "The install failed; the previous W_Manager is in $old (move it to $app)."
+    else
+      warn "The install failed; the previous W_Manager is kept in $old."
+    fi
+  fi
+  rm -rf -- "$stage"
+}
 trap cleanup EXIT
 install -m644 "$repo"/bin/*.py "$repo/LICENSE" "$repo/README.md" "$stage"/
 chmod 755 -- "$stage/w_manager.py"
@@ -204,6 +219,7 @@ if exists "$app"; then
   mv -T -- "$app" "$old"
 fi
 mv -T -- "$stage" "$app"
+swapped=1
 
 link=$(mktemp -u -- "$bin.new.XXXXXX")
 ln -s -- "$app/w_manager.py" "$link"
