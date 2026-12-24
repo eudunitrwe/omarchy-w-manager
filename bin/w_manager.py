@@ -50,7 +50,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2.13.1"
+VERSION = "2.13.2"
 REPO = "eudunitrwe/omarchy-w-manager"
 APP_ID = "io.github.eudunitrwe.WManager"
 IS_WINDOWS = sys.platform == "win32"
@@ -443,8 +443,11 @@ class Hyprland:
     Hyprland configured in Lua (Omarchy, hyprland.lua) only takes Lua
     dispatchers (`hl.dsp...`); one configured with hyprland.conf takes the
     classic ones (`movewindowpixel ...`). Which one is found once per run, by
-    sending a harmless bad Lua dispatcher and reading the error. Override with
-    W_MANAGER_HYPR=lua or =classic.
+    dispatching an empty Lua function: a Lua Hyprland runs it and answers
+    "ok", a classic one rejects it as an unknown dispatcher. Neither leaves an
+    entry in `hyprctl configerrors` (a bad Lua dispatcher would, and Hyprland
+    would show it as a config error). Override with W_MANAGER_HYPR=lua or
+    =classic.
     """
 
     name = "hyprland"
@@ -454,10 +457,9 @@ class Hyprland:
 
     def mode(self) -> str:
         if self._mode not in ("lua", "classic"):
-            out = subprocess.run(["hyprctl", "dispatch", "hl.dsp.w_manager_probe"],
+            out = subprocess.run(["hyprctl", "dispatch", "function() end"],
                                  capture_output=True, text=True)
-            text = (out.stdout + out.stderr).lower()
-            self._mode = "lua" if ("hl.dispatch" in text or "lua" in text) else "classic"
+            self._mode = "lua" if out.stdout.strip() == "ok" else "classic"
         return self._mode
 
     def _json(self, what):
