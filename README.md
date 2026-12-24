@@ -306,6 +306,9 @@ Install: see [Omarchy](#omarchy) above.
 - this folder is the bar widget `eudunitrwe.w-manager` (`~/.config/omarchy/plugins/eudunitrwe.w-manager`),
   in the bar's tray: left click opens the settings panel, right click = next
   layout, middle click = arrange. Super + Alt + Z opens it from the keyboard.
+- the panel follows the language picked under Setup > Region > Language, live,
+  in all 50 Omarchy languages (`i18n/<code>.json`; a missing string falls back
+  to English)
 
 ## Arch Linux (Hyprland with hyprland.conf)
 
