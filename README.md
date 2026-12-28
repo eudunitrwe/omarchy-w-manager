@@ -1,5 +1,7 @@
 # omarchy-w-manager (W_Manager)
 
+![Listed on Omarchy Plugin Marketplace](assets/plugins-badge-logo.svg)
+
 Zone layouts for windows, with the same Alt keys on Omarchy, on plain Arch
 with Hyprland (`hyprland.conf`) and on Windows. A tray icon opens the settings
 (layouts, options, keys and updates from GitHub) on every platform.
