@@ -1,2 +1,0 @@
-mkdir -p assets
-cp ~/Downloads/plugins-badge-logo.svg assets/
